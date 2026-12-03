@@ -153,6 +153,23 @@ curl.exe -s -o NUL -w "%{http_code}`n" --resolve "api.telegram.org:443:149.154.1
 
 The bot then resolves `api.telegram.org` to that IP while keeping correct SNI.
 
+**Not optional on the deploy host.** It was measured from inside a container there:
+
+| Endpoint | Result |
+|---|---|
+| `149.154.167.220:443` | open |
+| `149.154.166.110:443` (DNS default) | timeout |
+| `149.154.175.50:443` | timeout |
+| `github.com` | open |
+| `google.com` | timeout |
+
+So the default DNS answer is blackholed and the bot would hang on startup without
+the fallback. Keep `TG_API_IP_FALLBACK=149.154.167.220` in production.
+
+> Do not judge connectivity by a raw TCP connect: `huggingface.co` fails a TCP test
+> against its IPv6 address while HTTPS over IPv4 returns `200`. Verify with a real
+> HTTP request.
+
 ### Speed notes (CPU)
 
 Language auto-detection always pads the clip to 30 s, which costs ~4 s per request
@@ -179,7 +196,128 @@ Local-only by design: audio and text never leave the machine running the bot.
 
 ---
 
-## Running as a Windows service
+## Docker
+
+The image needs **no `apt-get`**: every runtime dependency ships inside its
+manylinux wheel. `ctranslate2 4.9.1` bundles `libgomp` in
+`ctranslate2.libs/libgomp-*.so.1.0.0` and links only against `libstdc++`,
+`libgcc_s`, `libm`, `libpthread`, `libc`. `av` bundles FFmpeg, so no system
+`ffmpeg`. This matters on networks where `deb.debian.org:443` is blocked.
+
+```powershell
+docker build -t hearify .
+docker run --rm hearify python -c "import ctranslate2, av, faster_whisper, onnxruntime; print('ok')"
+# ok
+```
+
+Run it:
+
+```powershell
+docker run -d --name hearify `
+  -e BOT_TOKEN=<token> `
+  -e TG_API_IP_FALLBACK=149.154.167.220 `
+  -v hearify-data:/app/data `
+  --restart unless-stopped `
+  hearify
+```
+
+### State and volumes
+
+Everything stateful lives under **`/app/data`**, so one volume covers it:
+
+| Path inside the container | What it is |
+|---|---|
+| `/app/data/voice2text.db` | SQLite: metrics + transcripts for the buttons |
+| `/app/data/models/` | Whisper weights, downloaded on first start |
+| `/app/data/bot.log` | application log (with rotation) |
+| `/app/data/tmp/` | warm-up clip |
+| `/app/data/heartbeat` | touched every 30 s, read by `HEALTHCHECK` |
+
+The directory is created in the image and owned by uid `10001`, so a fresh
+named volume inherits the right permissions. For a **bind mount** on a Linux host,
+fix ownership first:
+
+```bash
+sudo chown -R 10001:10001 /srv/hearify-data
+```
+
+The model is deliberately **not** baked into the image: `ASR_MODEL` stays a runtime
+decision, and the image stays ~800 MB instead of growing by 0.5–1.6 GB. Cost: the
+first start downloads it from `huggingface.co` (the host reaches it over HTTPS).
+`HEALTHCHECK` therefore uses `--start-period=180s`.
+
+### Healthcheck
+
+The bot listens on no port, so a TCP check would report a healthy container even
+with a stuck polling loop. Instead a background task touches `/app/data/heartbeat`
+every 30 s and the healthcheck requires the mtime to be younger than 120 s.
+A frozen event loop stops touching the file and the container goes `unhealthy`.
+
+The task starts **before** the model is built, so the heartbeat is alive during the
+cold start too; `--start-period=180s` covers a warm volume. On a truly cold volume
+the model download (~470 MB for `small`) can take longer than that, so the first
+few healthcheck failures are expected.
+
+```powershell
+docker inspect --format '{{.State.Health.Status}}' hearify
+```
+
+### Why the process force-exits
+
+Once a `WhisperModel` is loaded, `ctranslate2` keeps non-daemon threads alive and
+the interpreter never leaves `asyncio.run()` — it sleeps forever instead of
+returning. In a container that is the worst failure mode: the process stays `Up`,
+`restart: unless-stopped` never fires, and only the healthcheck notices.
+
+Measured on a real build: after `TelegramUnauthorizedError` the container sat
+`Up 11 minutes` with `ExitCode=0` and no heartbeat. `main.py` therefore ends every
+run through `os._exit(code)` so a fatal error exits with code 1 and the orchestrator
+restarts the container.
+
+### docker-compose.coolify.yml
+
+For **local verification only**. Coolify ignores it: the platform builds with its
+own build pack and sets persistent storage in its UI. Configure the same two things
+there by hand:
+
+- Build Pack: **Dockerfile**
+- Persistent storage: volume mounted at **`/app/data`**
+
+```powershell
+docker compose -f docker-compose.coolify.yml up --build
+```
+
+---
+
+## Deploying to Coolify
+
+1. Create a resource from the GitHub repo, build pack **Dockerfile**.
+2. Environment variables:
+
+   | Variable | Value | Secret |
+   |---|---|---|
+   | `BOT_TOKEN` | token from BotFather | **yes** |
+   | `TG_API_IP_FALLBACK` | `149.154.167.220` | no — **required**, see above |
+   | `ASR_MODEL` | `small` (`large-v3-turbo` on a GPU host) | no |
+   | `ASR_DEVICE` | `cpu` (`cuda` with the NVIDIA runtime) | no |
+   | `ASR_COMPUTE_TYPE` | `int8` (`float16` on CUDA) | no |
+   | `DB_PATH` | `/app/data/voice2text.db` | no |
+   | `MODELS_DIR` | `/app/data/models` | no |
+   | `TRANSCRIPT_TTL_HOURS` | `24` | no |
+   | `GPU_ACTIONS` | `False` | no |
+
+3. Persistent storage: volume at `/app/data`.
+4. Healthcheck is inherited from the `HEALTHCHECK` in the Dockerfile — leave it on.
+5. First deploy takes several minutes: the model downloads and warms up.
+
+Only one instance may poll a bot token. Two containers (or a container plus a local
+bot) produce `Conflict: terminated by other getUpdates`.
+
+---
+
+## Running as a Windows service (alternative)
+
+Use this only when hosting on a Windows machine directly, without Docker.
 
 NSSM (`winget install NSSM.NSSM`). From an **elevated** PowerShell in the project root:
 
@@ -276,6 +414,8 @@ does not pay the kernel-compilation cost.
 | Placeholder never replaced | `editMessageText` failed | check log; bot falls back to a second answer |
 | `Conflict: terminated by other getUpdates` | two bot instances | kill the duplicate |
 | Buttons answer "no longer available" | transcript expired (`TRANSCRIPT_TTL_HOURS`) | resend the voice message |
+| Container `Up` but bot silent after a crash | `ctranslate2` threads block interpreter exit | fixed: `main.py` exits via `os._exit`, check `docker logs` |
+| Cold start healthcheck failing | model still downloading | wait; `start-period` is 180 s, keep the volume between restarts |
 | Slow on CPU | auto-detect pads to 30 s | set `ASR_LANGUAGE=ru` |
 
 Logs: `data\bot.log` (application) and `data\run_stdout.txt` / `data\run_stderr.txt`

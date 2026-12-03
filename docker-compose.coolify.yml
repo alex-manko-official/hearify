@@ -1,0 +1,34 @@
+# Local verification only.
+#
+# Coolify does NOT read this file: the platform builds the image with its own
+# build pack and its own persistent-storage settings. Use this compose file to
+# reproduce the production container on a workstation:
+#
+#   cp .env.example .env   # put BOT_TOKEN in
+#   docker compose -f docker-compose.coolify.yml up --build
+#
+# In Coolify, configure the same two things by hand:
+#   - Build Pack: Dockerfile
+#   - Persistent storage: volume mounted at /app/data
+#     (holds the DB, the models, bot.log and the healthcheck heartbeat)
+
+services:
+  hearify:
+    build: .
+    image: hearify:local
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Paths must point inside the volume, not into the image layer.
+      DB_PATH: /app/data/voice2text.db
+      MODELS_DIR: /app/data/models
+      # The deploy host cannot reach 149.154.166.110 (Telegram's default DNS
+      # answer); 149.154.167.220 is reachable. Same value is used at build time.
+      TG_API_IP_FALLBACK: 149.154.167.220
+    volumes:
+      - hearify-data:/app/data
+    stop_grace_period: 30s
+
+volumes:
+  hearify-data:
+    name: hearify-data
