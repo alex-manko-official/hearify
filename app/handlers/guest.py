@@ -1,0 +1,228 @@
+"""Handlers: guest mode in any chat + private chat with the bot.
+
+Dependencies (service, limiter, config, storage) are put into the Dispatcher as
+workflow data; aiogram injects them into handler arguments.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from aiogram import Bot, Router
+from aiogram.filters import Command, CommandStart
+from aiogram.types import Message
+
+from app import texts
+from app.config import Settings
+from app.handlers.common import Prepared, Reply, RunResult, bot_username, prepare, run
+from app.services.formatting import escape
+from app.services.keyboards import main_keyboard
+from app.services.limits import RateLimiter
+from app.services.media import article, pick_voice
+from app.services.transcribe import TranscriptionService
+from app.storage.db import Storage
+from app.storage.transcripts import TranscriptRecord, message_key
+
+log = logging.getLogger(__name__)
+
+
+async def remember(
+    storage: Storage,
+    key: str,
+    *,
+    user_id: int,
+    chat_id: int | None,
+    prepared: Prepared | None,
+    result: RunResult,
+    language: str | None = None,
+) -> None:
+    """Сохраняем контекст для кнопок. Ошибка записи не должна ломать ответ."""
+    try:
+        await storage.transcripts.save(
+            TranscriptRecord(
+                key=key,
+                user_id=user_id,
+                chat_id=chat_id,
+                file_id=prepared.target.file_id if prepared else None,
+                suffix=prepared.target.suffix if prepared else ".oga",
+                language=language,
+                duration=float(prepared.target.duration or 0) if prepared else 0.0,
+                text_html=result.text,
+                segments=result.segments,
+                state="ok",
+            )
+        )
+    except Exception:
+        log.exception("could not persist transcript for buttons")
+
+
+def _gate(message: Message, config: Settings) -> bool:
+    user_id = message.from_user.id if message.from_user else None
+    return config.is_allowed(user_id)
+
+
+def build_router() -> Router:
+    router = Router(name="main")
+
+    @router.guest_message()
+    async def on_guest(
+        message: Message,
+        bot: Bot,
+        service: TranscriptionService,
+        limiter: RateLimiter,
+        config: Settings,
+        storage: Storage,
+    ) -> None:
+        log.info(
+            "guest_message: chat=%s type=%s user=%s qid=%s voice=%s reply_voice=%s",
+            message.chat.id,
+            message.chat.type,
+            message.from_user.id if message.from_user else None,
+            message.guest_query_id,
+            bool(message.voice),
+            bool(message.reply_to_message and message.reply_to_message.voice),
+        )
+        early = await prepare(message=message, bot=bot, limiter=limiter, config=config)
+        if isinstance(early, Reply):
+            if not early.text:
+                return  # whitelist rejection: stay silent
+            await message.answer_guest_query(result=article(early.text))
+            log.info("guest_message: instant reply (%d chars)", len(early.text))
+            return
+
+        # Two-phase reply: a placeholder right away so the chat shows the bot
+        # picked the voice message up, then the text replaces it via inline_message_id.
+        placeholder = article(texts.BUSY, title=texts.BUSY_TITLE, description=texts.RESULT_TITLE)
+        try:
+            sent = await message.answer_guest_query(result=placeholder)
+        except Exception:
+            log.exception("guest_message: could not send placeholder")
+            sent = None
+
+        result = await run(early, service=service)
+
+        keyboard = (
+            main_keyboard(timestamps_visible=False, gpu_actions=config.gpu_actions)
+            if not result.is_error
+            else None
+        )
+
+        if sent is not None and sent.inline_message_id:
+            inline_id = sent.inline_message_id
+            try:
+                await bot.edit_message_text(
+                    inline_message_id=inline_id,
+                    text=result.text,
+                    reply_markup=keyboard,
+                )
+                await remember(
+                    storage,
+                    inline_id,
+                    user_id=early.user_id,
+                    chat_id=early.chat_id,
+                    prepared=early,
+                    result=result,
+                    language=result.language,
+                )
+                log.info(
+                    "guest_message: replaced with transcript (%d chars), keyboard=%s",
+                    len(result.text),
+                    keyboard is not None,
+                )
+                return
+            except Exception:
+                log.exception("guest_message: editMessageText failed, sending a separate reply")
+
+        fallback = await message.answer_guest_query(result=article(result.text))
+        if fallback.inline_message_id:
+            await remember(
+                storage,
+                fallback.inline_message_id,
+                user_id=early.user_id,
+                chat_id=early.chat_id,
+                prepared=early,
+                result=result,
+                language=result.language,
+            )
+        log.info("guest_message: reply sent (%d chars)", len(result.text))
+
+    @router.message(CommandStart(), lambda m: m.chat.type == "private")
+    async def on_start(message: Message, bot: Bot, config: Settings) -> None:
+        if not _gate(message, config):
+            await message.answer(texts.NOT_ALLOWED_PRIVATE)
+            return
+        username = await bot_username(bot)
+        await message.answer(texts.START_TEXT.format(username=username))
+
+    @router.message(Command("help"), lambda m: m.chat.type == "private")
+    async def on_help(message: Message, bot: Bot, config: Settings) -> None:
+        if not _gate(message, config):
+            await message.answer(texts.NOT_ALLOWED_PRIVATE)
+            return
+        username = await bot_username(bot)
+        await message.answer(texts.HELP_TEXT.format(username=username))
+
+    @router.message(Command("stats"), lambda m: m.chat.type == "private")
+    async def on_stats(message: Message, bot: Bot, config: Settings, storage: Storage) -> None:
+        if not _gate(message, config):
+            return
+        stats = await storage.stats(24)
+        await message.answer(
+            texts.ADMIN_STATS.format(
+                total=stats.get("total", 0),
+                ok=stats.get("ok", 0),
+                users=stats.get("users", 0),
+                seconds=stats.get("seconds", 0),
+            )
+        )
+
+    @router.message(lambda m: m.chat.type == "private")
+    async def on_private(
+        message: Message,
+        bot: Bot,
+        service: TranscriptionService,
+        limiter: RateLimiter,
+        config: Settings,
+        storage: Storage,
+    ) -> None:
+        if not _gate(message, config):
+            await message.answer(texts.NOT_ALLOWED_PRIVATE)
+            return
+
+        if pick_voice(message) is None:
+            username = await bot_username(bot)
+            await message.answer(texts.HELP_TEXT.format(username=username))
+            return
+
+        status = await message.answer(texts.BUSY)
+        try:
+            early = await prepare(message=message, bot=bot, limiter=limiter, config=config)
+            if isinstance(early, Reply):
+                if not early.text:
+                    await status.delete()
+                    return
+                await status.edit_text(early.text)
+                return
+
+            result = await run(early, service=service)
+            keyboard = (
+                main_keyboard(timestamps_visible=False, gpu_actions=config.gpu_actions)
+                if not result.is_error
+                else None
+            )
+            await status.edit_text(result.text, reply_markup=keyboard)
+            if not result.is_error:
+                await remember(
+                    storage,
+                    message_key(message.chat.id, status.message_id),
+                    user_id=early.user_id,
+                    chat_id=early.chat_id,
+                    prepared=early,
+                    result=result,
+                    language=result.language,
+                )
+        except Exception as exc:
+            log.exception("private handler failed")
+            await status.edit_text(texts.ADMIN_UNEXPECTED.format(detail=escape(str(exc))))
+
+    return router

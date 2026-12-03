@@ -1,0 +1,17 @@
+line-length = 100
+target-version = "py311"
+src = ["app", "tests", "scripts"]
+
+[lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = [
+    "RUF001", "RUF002", "RUF003",  # кириллица в комментариях — норма
+    "B008",                        # Depends-подобные дефолты
+]
+
+[lint.per-file-ignores]
+"tests/*" = ["S101"]
+"scripts/*" = ["E402"]
+
+[format]
+quote-style = "double"

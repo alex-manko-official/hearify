@@ -1,0 +1,368 @@
+"""Callback layer: routing, access checks, edit targets, rerun."""
+
+from __future__ import annotations
+
+import pytest
+from aiogram import Bot
+from aiogram.types import CallbackQuery, Chat, Message, User
+from app.asr.engine import Segment
+from app.config import Settings
+from app.handlers.callbacks import _target, _timed_body
+from app.services import keyboards as kb
+from app.storage.db import Storage
+from app.storage.transcripts import STATE_TIMES, TranscriptRecord, message_key
+
+
+def make_settings(**kw) -> Settings:
+    base = {"BOT_TOKEN": "1:x"}
+    base.update(kw)
+    return Settings(**base)
+
+
+class FakeBot(Bot):
+    """Bot без сети: перехватывает вызовы Bot API и складывает их в списки."""
+
+    def __init__(self) -> None:
+        super().__init__(token="42:TEST")
+        self.answers: list = []
+        self.edits: list = []
+        self.deletes: list = []
+
+    async def __call__(self, method, request_timeout=None):
+        name = type(method).__name__
+        if name == "AnswerCallbackQuery":
+            self.answers.append(method)
+        elif name == "EditMessageText" or name == "EditMessageReplyMarkup":
+            self.edits.append(method)
+        elif name == "DeleteMessage":
+            self.deletes.append(method)
+        return True
+
+
+@pytest.fixture
+async def storage(tmp_path):
+    st = Storage(tmp_path / "t.db")
+    await st.open()
+    yield st
+    await st.close()
+
+
+def guest_cb(
+    data: str, inline_id: str = "inline-1", user_id: int = 42, bot: Bot | None = None
+) -> CallbackQuery:
+    cb = CallbackQuery(
+        id="cb-1",
+        from_user=User(id=user_id, is_bot=False, first_name="A"),
+        chat_instance="ci",
+        data=data,
+        inline_message_id=inline_id,
+    )
+    return cb.as_(bot) if bot is not None else cb
+
+
+def private_cb(data: str, user_id: int = 42, bot: Bot | None = None) -> CallbackQuery:
+    msg = Message(
+        message_id=7,
+        date=1,
+        chat=Chat(id=user_id, type="private"),
+        from_user=User(id=1, is_bot=True, first_name="bot"),
+    )
+    cb = CallbackQuery(
+        id="cb-2",
+        from_user=User(id=user_id, is_bot=False, first_name="A"),
+        chat_instance="ci",
+        data=data,
+        message=msg,
+    )
+    return cb.as_(bot) if bot is not None else cb
+
+
+def record(key: str = "inline-1", **kw) -> TranscriptRecord:
+    base = {
+        "key": key,
+        "user_id": 42,
+        "chat_id": 1,
+        "file_id": "f",
+        "language": "ru",
+        "duration": 65.0,
+        "text_html": "привет мир",
+        "segments": [
+            Segment(start=0.0, end=5.0, text="привет"),
+            Segment(start=5.0, end=65.0, text="мир"),
+        ],
+        "state": "ok",
+    }
+    base.update(kw)
+    return TranscriptRecord(**base)
+
+
+class FakeService:
+    """Подмена TranscriptionService: без скачивания и без модели."""
+
+    def __init__(self, text: str = "новый текст", ok: bool = True) -> None:
+        self.calls: list[dict] = []
+        self._text = text
+        self._ok = ok
+
+    async def run(self, target, *, user_id, chat_id, language=None):
+        self.calls.append({"file_id": target.file_id, "language": language, "user_id": user_id})
+        from app.services.transcribe import Result
+
+        if not self._ok:
+            return Result(ok=False, text="", detail="boom")
+        return Result(
+            ok=True,
+            text=self._text,
+            segments=[Segment(start=0, end=1, text=self._text)],
+            language=language or "ru",
+            duration=1.0,
+        )
+
+
+# --- target resolution (проверено в M1 на живом боте) ---
+
+
+def test_target_guest_message() -> None:
+    inline_id, chat_id, message_id = _target(guest_cb("t:times:times"))
+    assert inline_id == "inline-1"
+    assert chat_id is None
+    assert message_id is None
+
+
+def test_target_private_message() -> None:
+    inline_id, chat_id, message_id = _target(private_cb("t:times:times"))
+    assert inline_id is None
+    assert chat_id == 42
+    assert message_id == 7
+
+
+# --- keyboard building ---
+
+
+def test_keyboard_without_gpu_actions() -> None:
+    markup = kb.main_keyboard(timestamps_visible=False, gpu_actions=False)
+    labels = [b.text for row in markup.inline_keyboard for b in row]
+    assert any("Timestamps" in x for x in labels)
+    assert any("Delete" in x for x in labels)
+    assert not any("Translate" in x for x in labels)
+
+
+def test_keyboard_with_gpu_actions() -> None:
+    markup = kb.main_keyboard(timestamps_visible=False, gpu_actions=True)
+    all_labels = [b.text for row in markup.inline_keyboard for b in row]
+    assert any("Translate" in x for x in all_labels)
+    assert any("Summarize" in x for x in all_labels)
+
+
+def test_keyboard_switches_timestamps_label() -> None:
+    shown = kb.main_keyboard(timestamps_visible=True, gpu_actions=False)
+    hidden = kb.main_keyboard(timestamps_visible=False, gpu_actions=False)
+    labels_shown = [b.text for row in shown.inline_keyboard for b in row]
+    labels_hidden = [b.text for row in hidden.inline_keyboard for b in row]
+    assert "📄 Plain text" in labels_shown
+    assert "⏱ Timestamps" in labels_hidden
+
+
+def test_keyboard_can_hide_rerun() -> None:
+    markup = kb.main_keyboard(timestamps_visible=False, gpu_actions=False, can_rerun=False)
+    labels = [b.text for row in markup.inline_keyboard for b in row]
+    assert not any("Transcribe as" in x for x in labels)
+
+
+def test_rerun_keyboard_has_three_languages_and_back() -> None:
+    markup = kb.rerun_keyboard(timestamps_visible=False, gpu_actions=False)
+    labels = [b.text for row in markup.inline_keyboard for b in row]
+    assert "🇷🇺 RU" in labels
+    assert "🇬🇧 EN" in labels
+    assert "🌍 Auto" in labels
+    assert any("Back" in x for x in labels)
+
+
+def test_every_button_callback_data_parses() -> None:
+    markups = [
+        kb.main_keyboard(timestamps_visible=False, gpu_actions=True),
+        kb.main_keyboard(timestamps_visible=True, gpu_actions=False),
+        kb.rerun_keyboard(timestamps_visible=False, gpu_actions=False),
+    ]
+    for markup in markups:
+        for row in markup.inline_keyboard:
+            for btn in row:
+                parsed = kb.TranscriptAction.unpack(btn.callback_data)
+                assert parsed.action
+
+
+def test_callback_data_roundtrip() -> None:
+    packed = kb.TranscriptAction(action=kb.ACTION_RERUN, arg="en").pack()
+    parsed = kb.TranscriptAction.unpack(packed)
+    assert parsed.action == kb.ACTION_RERUN
+    assert parsed.arg == "en"
+
+
+# --- timed body ---
+
+
+def test_timed_body_has_timestamps() -> None:
+    body = _timed_body(record())
+    assert "[0:00]" in body
+    assert "[0:05]" in body
+    assert "привет" in body
+
+
+def test_timed_body_escapes_html() -> None:
+    body = _timed_body(record(segments=[Segment(start=0, end=1, text="<b>&x")]))
+    assert "&lt;b&gt;" in body
+    assert "&amp;" in body
+
+
+def test_timed_body_falls_back_without_segments() -> None:
+    body = _timed_body(record(segments=[], text_html="<b>жирный</b>"))
+    assert body == "<b>жирный</b>"  # уже экранированный HTML, не экранируем повторно
+
+
+def test_timed_body_truncates() -> None:
+    segs = [Segment(start=i, end=i + 1, text="x" * 50) for i in range(200)]
+    body = _timed_body(record(segments=segs), max_chars=500)
+    assert len(body) <= 520
+    assert body.endswith("…")
+
+
+# --- storage access checks ---
+
+
+async def test_record_owned_by_other_user_is_detectable(storage) -> None:
+    await storage.transcripts.save(record(user_id=999))
+    got = await storage.transcripts.get("inline-1")
+    assert got is not None
+    assert got.user_id != 42
+
+
+async def test_missing_record_returns_none(storage) -> None:
+    assert await storage.transcripts.get("inline-1") is None
+
+
+async def test_private_message_record_lookup(storage) -> None:
+    key = message_key(42, 7)
+    await storage.transcripts.save(record(key=key))
+    got = await storage.transcripts.get(key)
+    assert got is not None
+    assert got.text_html == "привет мир"
+
+
+# --- rerun action ---
+
+
+@pytest.mark.parametrize("language", ["ru", "en", "auto"])
+async def test_rerun_passes_language_and_updates_record(storage, language) -> None:
+    from app.handlers.callbacks import _do_rerun
+
+    await storage.transcripts.save(record())
+    service = FakeService(text="перераспознано")
+    bot = FakeBot()
+    cb = guest_cb(f"t:rerun:{language}", bot=bot)
+    await _do_rerun(
+        cb,
+        bot,
+        record(),
+        "inline-1",
+        storage,
+        service,
+        make_settings(),
+        language=language,
+        inline_id="inline-1",
+        chat_id=None,
+        message_id=None,
+    )
+
+    assert service.calls[0]["language"] == language
+    assert service.calls[0]["file_id"] == "f"
+    got = await storage.transcripts.get("inline-1")
+    assert got is not None
+    assert got.text_html == "перераспознано"
+    assert got.language == language
+    assert got.state == "ok"
+    assert bot.edits[-1].text == "перераспознано"
+
+
+async def test_rerun_without_file_id_is_refused(storage) -> None:
+    from app.handlers.callbacks import _do_rerun
+
+    await storage.transcripts.save(record(file_id=None))
+    service = FakeService()
+
+    bot = FakeBot()
+    cb = guest_cb("t:rerun:en", bot=bot)
+    await _do_rerun(
+        cb,
+        bot,
+        record(file_id=None),
+        "inline-1",
+        storage,
+        service,
+        make_settings(),
+        language="en",
+        inline_id="inline-1",
+        chat_id=None,
+        message_id=None,
+    )
+    assert service.calls == []
+    assert bot.edits == []
+    assert "no longer available" in bot.answers[-1].text
+
+
+async def test_rerun_failure_keeps_old_text(storage) -> None:
+    from app.handlers.callbacks import _do_rerun
+
+    await storage.transcripts.save(record())
+    service = FakeService(ok=False)
+
+    bot = FakeBot()
+    await _do_rerun(
+        guest_cb("t:rerun:en", bot=bot),
+        bot,
+        record(),
+        "inline-1",
+        storage,
+        service,
+        make_settings(),
+        language="en",
+        inline_id="inline-1",
+        chat_id=None,
+        message_id=None,
+    )
+    got = await storage.transcripts.get("inline-1")
+    assert got is not None
+    assert got.text_html == "привет мир"  # старый результат не затёрт
+    assert "Re-run failed" in bot.answers[-1].text
+
+
+# --- times state persists ---
+
+
+async def test_times_action_sets_state(storage) -> None:
+    from app.handlers.callbacks import _do_times
+
+    await storage.transcripts.save(record())
+    rec = await storage.transcripts.get("inline-1")
+    assert rec is not None
+
+    bot = FakeBot()
+    await _do_times(
+        private_cb("t:times:times", bot=bot),
+        bot,
+        rec,
+        make_settings(),
+        want_times=True,
+    )
+    assert rec.state == STATE_TIMES
+    assert "[0:00]" in bot.edits[-1].text
+
+
+def test_fake_service_matches_real_signature() -> None:
+    """FakeService должен повторять сигнатуру TranscriptionService.run."""
+    import inspect
+
+    from app.services.transcribe import TranscriptionService
+
+    real = inspect.signature(TranscriptionService.run)
+    fake = inspect.signature(FakeService.run)
+    assert set(real.parameters) - {"self"} == set(fake.parameters) - {"self"}
