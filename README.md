@@ -60,8 +60,11 @@ disableable with `ANIMATIONS=False`:
 
 The bar is an edit loop, and that imposes two hard rules, both covered by tests:
 
-1. **Edits are spaced ~1.6 s apart.** Telegram tolerates roughly one message edit
-   per second per chat; going faster gets the bot flood-limited.
+1. **Edits are spaced ~1.2 s apart, but the first one is immediate.** Telegram
+   tolerates roughly one message edit per second per chat; going faster gets the
+   bot flood-limited. The immediate first frame matters: on the GPU box a short
+   voice message finishes in about a second, so waiting for the first interval
+   meant the bar never moved for the most common case.
 2. **The loop is stopped before the result is written, and `stop()` waits for any
    edit already on the wire.** Otherwise a cancelled frame could land *after* the
    transcript and overwrite it with `Listening…`. This is a real race, not a
@@ -214,7 +217,7 @@ All settings live in `.env`:
 | `MAX_MESSAGE_CHARS` | `4096` | Transcript is truncated to fit one message |
 | `TRANSCRIPT_TTL_HOURS` | `24` | How long transcript text is kept for buttons |
 | `ANIMATIONS` | `True` | Progress bar, reactions and the typing hint |
-| `ANIMATION_INTERVAL_SECONDS` | `1.6` | Delay between bar frames (Telegram allows ~1 edit/s) |
+| `ANIMATION_INTERVAL_SECONDS` | `1.2` | Delay between bar frames (Telegram allows ~1 edit/s) |
 | `GPU_ACTIONS` | `False` | Show Translate/Summarize buttons; also builds the local LLM |
 | `LLM_MODEL` | `jncraton/Qwen2.5-7B-Instruct-ct2-int8` | CTranslate2 model used for Translate/Summarize |
 | `LLM_DEVICE` | `cuda` | `cuda` on the GPU box, `cpu` elsewhere |

@@ -82,7 +82,7 @@ class ProgressReporter:
         edit: EditFn | None,
         frames: Sequence[Frame],
         *,
-        interval: float = 1.6,
+        interval: float = 1.2,
         sleep: SleepFn = asyncio.sleep,
         clock: Callable[[], float] = monotonic,
         stop_grace: float = 5.0,
@@ -130,9 +130,19 @@ class ProgressReporter:
         return not self._stopped
 
     async def _loop(self) -> None:
+        """Advance the bar.
+
+        The first step happens immediately rather than after one interval: on the
+        GPU box a short voice message is done in under a second, so waiting 1.2 s
+        before the first edit meant the bar never moved at all for the common
+        case. Everything after the first step is paced by ``interval``.
+        """
         index = 1
         while True:
-            if not await self._sleep_until(self._interval):
+            if index == 1:
+                if self._stopped:
+                    return
+            elif not await self._sleep_until(self._interval):
                 return
             if index >= len(self._frames):
                 # The sequence is exhausted; the last frame stays until the

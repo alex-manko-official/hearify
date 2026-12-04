@@ -44,8 +44,9 @@ class Settings(BaseSettings):
 
     # --- animated progress (progress bar, typing indicator, reactions) ---
     animations: bool = Field(True, alias="ANIMATIONS")
-    # Telegram tolerates roughly one edit per second per chat; 1.6 s is safe.
-    animation_interval: float = Field(1.6, alias="ANIMATION_INTERVAL_SECONDS")
+    # Telegram tolerates roughly one edit per second per chat; 1.2 s gives room
+    # for the first immediate frame plus paced ones without hitting flood limits.
+    animation_interval: float = Field(1.2, alias="ANIMATION_INTERVAL_SECONDS")
 
     # --- local LLM (Translate / Summarize) ---
     llm_model: str = Field("jncraton/Qwen2.5-7B-Instruct-ct2-int8", alias="LLM_MODEL")

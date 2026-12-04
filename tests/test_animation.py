@@ -112,10 +112,10 @@ async def test_no_edits_after_stop() -> None:
     edit = Recorder()
     reporter = ProgressReporter(edit, an.transcription_frames(), interval=1.0)
     await reporter.start()
-    await asyncio.sleep(1.05)
+    await asyncio.sleep(1.5)  # immediate frame + one paced frame
     await reporter.stop()
     settled = len(edit.texts)
-    await asyncio.sleep(1.2)
+    await asyncio.sleep(1.5)
     assert len(edit.texts) == settled, "a stale frame was written after stop"
 
 
@@ -131,12 +131,13 @@ async def test_stop_waits_for_in_flight_edit() -> None:
     class Slow:
         async def __call__(self, text: str) -> None:
             events.append("edit-start")
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.4)
             events.append("edit-end")
 
     reporter = ProgressReporter(Slow(), an.transcription_frames(), interval=1.0)
     await reporter.start()
-    await asyncio.sleep(1.05)  # the first frame edit is now in flight
+    await asyncio.sleep(0.1)  # the immediate first frame is now in flight
+    assert events == ["edit-start"]
     await reporter.stop()
     # stop() must not return while an edit is still on the wire.
     assert events == ["edit-start", "edit-end"]
@@ -151,11 +152,23 @@ async def test_sequence_stops_at_last_frame() -> None:
     frames = an.transcription_frames()
     reporter = ProgressReporter(edit, frames, interval=1.0)
     await reporter.start()
-    await asyncio.sleep(6.5)  # more than enough for the whole sequence
+    await asyncio.sleep(4.5)  # first frame is immediate, then 1s apart
     await reporter.stop()
     # Frames 2..N are edited; the first one is the placeholder sent by the caller.
     assert len(edit.texts) == len(frames) - 1
     assert "15%" not in "".join(edit.texts)
+
+
+async def test_first_frame_is_immediate() -> None:
+    """Short voice messages finish in ~1 s, so waiting one interval shows nothing."""
+    edit = Recorder()
+    frames = an.transcription_frames()
+    reporter = ProgressReporter(edit, frames, interval=1.2)
+    await reporter.start()
+    await asyncio.sleep(0.3)
+    await reporter.stop()
+    assert len(edit.texts) == 1
+    assert "45%" in edit.texts[0]
 
 
 def test_text_at_clamps_instead_of_wrapping() -> None:
@@ -173,7 +186,7 @@ async def test_frames_are_written_in_increasing_order() -> None:
     frames = an.transcription_frames()
     reporter = ProgressReporter(edit, frames, interval=1.0)
     await reporter.start()
-    await asyncio.sleep(6.5)
+    await asyncio.sleep(4.5)
     await reporter.stop()
     shares = [int(re.search(r"(\d+)%", t).group(1)) for t in edit.texts]
     assert shares == sorted(shares)
