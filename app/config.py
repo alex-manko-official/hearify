@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     transcript_ttl_hours: int = Field(24, alias="TRANSCRIPT_TTL_HOURS")
     gpu_actions: bool = Field(False, alias="GPU_ACTIONS")
 
+    # --- animated progress (progress bar, typing indicator, reactions) ---
+    animations: bool = Field(True, alias="ANIMATIONS")
+    # Telegram tolerates roughly one edit per second per chat; 1.6 s is safe.
+    animation_interval: float = Field(1.6, alias="ANIMATION_INTERVAL_SECONDS")
+
     # --- local LLM (Translate / Summarize) ---
     llm_model: str = Field("jncraton/Qwen2.5-7B-Instruct-ct2-int8", alias="LLM_MODEL")
     llm_device: str = Field("cuda", alias="LLM_DEVICE")
@@ -90,6 +95,11 @@ class Settings(BaseSettings):
 
     def is_admin(self, user_id: int | None) -> bool:
         return user_id is not None and user_id in self.admins
+
+    @property
+    def edited_progress(self) -> bool:
+        """Whether the progress bar may be animated at all."""
+        return self.animations and self.animation_interval > 0
 
 
 settings = Settings()  # type: ignore[call-arg]

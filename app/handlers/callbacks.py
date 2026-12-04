@@ -22,6 +22,7 @@ from app import texts_actions
 from app.config import Settings
 from app.llm import prompts
 from app.llm.engine import LlmTimeout, LlmUnavailable, TextGenerator
+from app.services import animation
 from app.services import keyboards as kb
 from app.services.formatting import escape, fit_escaped, plain, unescape
 from app.services.limits import RateLimiter
@@ -355,14 +356,33 @@ async def _do_llm(
         if action == kb.ACTION_TRANSLATE
         else texts_actions.SUMMARIZE_BUSY
     )
+    icon = "🌐" if action == kb.ACTION_TRANSLATE else "📝"
     await cb.answer(busy)
+
+    frames = animation.llm_frames(icon, busy) if config.edited_progress else ()
     await _edit(
         bot,
         inline_message_id=inline_id,
         chat_id=chat_id,
         message_id=message_id,
-        text=busy,
+        text=animation.initial(frames) if frames else busy,
         markup=None,
+    )
+
+    async def edit(text: str) -> None:
+        await _edit(
+            bot,
+            inline_message_id=inline_id,
+            chat_id=chat_id,
+            message_id=message_id,
+            text=text,
+            markup=None,
+        )
+
+    reporter = animation.ProgressReporter(
+        edit if frames else None,
+        frames,
+        interval=config.animation_interval,
     )
 
     source = unescape(rec.text_html)  # model must see real characters, not entities
@@ -379,10 +399,23 @@ async def _do_llm(
             system, user = prompts.summarize_prompt(source)
             header = texts_actions.SUMMARIZE_HEADER
 
-        answer = await asyncio.wait_for(
-            llm.generate(system, user),
-            timeout=config.llm_timeout_seconds,
-        )
+        await reporter.start()
+        try:
+            # In a private chat the "typing…" hint is visible next to the avatar,
+            # which reads better than a static bar alone. Costs no extra message.
+            if chat_id is not None:
+                async with animation.Typing(bot, chat_id):
+                    answer = await asyncio.wait_for(
+                        llm.generate(system, user),
+                        timeout=config.llm_timeout_seconds,
+                    )
+            else:
+                answer = await asyncio.wait_for(
+                    llm.generate(system, user),
+                    timeout=config.llm_timeout_seconds,
+                )
+        finally:
+            await reporter.stop()
     except LlmUnavailable:
         await limiter.record_llm(user_id, action, ok=False)
         await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)

@@ -15,6 +15,7 @@ from aiogram.types import Message
 from app import texts
 from app.config import Settings
 from app.handlers.common import Prepared, Reply, RunResult, bot_username, prepare, run
+from app.services import animation
 from app.services.formatting import escape
 from app.services.keyboards import main_keyboard
 from app.services.limits import RateLimiter
@@ -92,14 +93,46 @@ def build_router() -> Router:
 
         # Two-phase reply: a placeholder right away so the chat shows the bot
         # picked the voice message up, then the text replaces it via inline_message_id.
-        placeholder = article(texts.BUSY, title=texts.BUSY_TITLE, description=texts.RESULT_TITLE)
+        frames = animation.transcription_frames() if config.edited_progress else ()
+        placeholder_text = animation.initial(frames) if frames else texts.BUSY
+        placeholder = article(
+            placeholder_text,
+            title=texts.BUSY_TITLE,
+            description=texts.RESULT_TITLE,
+        )
         try:
             sent = await message.answer_guest_query(result=placeholder)
         except Exception:
             log.exception("guest_message: could not send placeholder")
             sent = None
 
-        result = await run(early, service=service)
+        # The source voice message is in this chat, so the reaction is visible
+        # right where the user is looking while the transcript is being made.
+        source_id = early.target.source_message_id
+        if config.animations and source_id:
+            await animation.react(bot, message.chat.id, source_id, texts.REACTION_SEEN)
+
+        inline_id = sent.inline_message_id if sent is not None else None
+        edit = None
+        if frames and inline_id:
+
+            async def edit(text: str) -> None:
+                await bot.edit_message_text(inline_message_id=inline_id, text=text)
+
+        reporter = animation.ProgressReporter(
+            edit,
+            frames,
+            interval=config.animation_interval,
+        )
+        await reporter.start()
+        try:
+            result = await run(early, service=service)
+        finally:
+            await reporter.stop()
+
+        if config.animations and source_id:
+            emoji = texts.REACTION_FAILED if result.is_error else texts.REACTION_DONE
+            await animation.react(bot, message.chat.id, source_id, emoji)
 
         keyboard = (
             main_keyboard(timestamps_visible=False, gpu_actions=config.gpu_actions)
@@ -108,7 +141,6 @@ def build_router() -> Router:
         )
 
         if sent is not None and sent.inline_message_id:
-            inline_id = sent.inline_message_id
             try:
                 await bot.edit_message_text(
                     inline_message_id=inline_id,
@@ -195,6 +227,7 @@ def build_router() -> Router:
             return
 
         status = await message.answer(texts.BUSY)
+        source_id = None
         try:
             early = await prepare(message=message, bot=bot, limiter=limiter, config=config)
             if isinstance(early, Reply):
@@ -204,7 +237,29 @@ def build_router() -> Router:
                 await status.edit_text(early.text)
                 return
 
-            result = await run(early, service=service)
+            frames = animation.transcription_frames() if config.edited_progress else ()
+            source_id = early.target.source_message_id
+            if config.animations and source_id:
+                await animation.react(bot, message.chat.id, source_id, texts.REACTION_SEEN)
+
+            async def edit(text: str) -> None:
+                await status.edit_text(text)
+
+            reporter = animation.ProgressReporter(
+                edit if frames else None,
+                frames,
+                interval=config.animation_interval,
+            )
+            await reporter.start()
+            try:
+                result = await run(early, service=service)
+            finally:
+                await reporter.stop()
+
+            if config.animations and source_id:
+                emoji = texts.REACTION_FAILED if result.is_error else texts.REACTION_DONE
+                await animation.react(bot, message.chat.id, source_id, emoji)
+
             keyboard = (
                 main_keyboard(timestamps_visible=False, gpu_actions=config.gpu_actions)
                 if not result.is_error

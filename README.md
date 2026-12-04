@@ -46,6 +46,34 @@ If the edit fails, the bot falls back to sending the transcript as a second answ
 There is no typing indicator in guest mode: the bot is not a chat member, so
 `sendChatAction` fails with `PEER_ID_INVALID`. The placeholder is the only option.
 
+### Animation
+
+Telegram bots have no native progress bar, so the only animation available is
+editing one message repeatedly. Three things animate, all cosmetic and all
+disableable with `ANIMATIONS=False`:
+
+| What | Where | Notes |
+|---|---|---|
+| Progress bar with stage labels | The placeholder message | Flows through `Downloading → Listening → Writing → Almost there` |
+| Reactions on the source voice message | Any chat | 👀 while working, ✅ on success, 😢 on failure |
+| `typing…` indicator | Private chat only | Guest mode cannot use it — see above |
+
+The bar is an edit loop, and that imposes two hard rules, both covered by tests:
+
+1. **Edits are spaced ~1.6 s apart.** Telegram tolerates roughly one message edit
+   per second per chat; going faster gets the bot flood-limited.
+2. **The loop is stopped before the result is written, and `stop()` waits for any
+   edit already on the wire.** Otherwise a cancelled frame could land *after* the
+   transcript and overwrite it with `Listening…`. This is a real race, not a
+   theoretical one — cancelling the task was the first implementation, and it
+   reproduced.
+
+The bar never reaches 100%: the real transcript is what finishes the job.
+
+Stages are a plausible curve, not measured progress — the ASR engine reports no
+intermediate state. If that ever changes, only `transcription_frames()` has to
+change.
+
 ### Formatting
 
 All bot output uses `parse_mode=HTML`. Transcripts are escaped, so speech
@@ -185,6 +213,8 @@ All settings live in `.env`:
 | `LOG_LEVEL` | `INFO` | |
 | `MAX_MESSAGE_CHARS` | `4096` | Transcript is truncated to fit one message |
 | `TRANSCRIPT_TTL_HOURS` | `24` | How long transcript text is kept for buttons |
+| `ANIMATIONS` | `True` | Progress bar, reactions and the typing hint |
+| `ANIMATION_INTERVAL_SECONDS` | `1.6` | Delay between bar frames (Telegram allows ~1 edit/s) |
 | `GPU_ACTIONS` | `False` | Show Translate/Summarize buttons; also builds the local LLM |
 | `LLM_MODEL` | `jncraton/Qwen2.5-7B-Instruct-ct2-int8` | CTranslate2 model used for Translate/Summarize |
 | `LLM_DEVICE` | `cuda` | `cuda` on the GPU box, `cpu` elsewhere |

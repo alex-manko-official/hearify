@@ -28,6 +28,12 @@ LLM_UNAVAILABLE = (
     "This instance runs without an LLM, so translation and summarization are off."
 )
 
+# Stage labels for the animated bar while the local model works. The model is
+# loaded lazily, so the first press of the day spends most of its time here.
+STAGE_LOAD_MODEL = "Waking up the model"
+STAGE_THINK = "Thinking"
+STAGE_POLISH = "Writing the answer"
+
 # --- errors ---
 ACTION_FAILED = "😔 Action failed: {detail}"
 CALLBACK_EXPIRED = "This button is no longer valid."
