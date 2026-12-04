@@ -98,10 +98,6 @@ async def prepare(
         suffix = f" ({reason})" if reason else ""
         return Reply(texts.TOO_FREQUENT.format(suffix=suffix), is_error=True)
 
-    ok, reason = await limiter.acquire_daily(user_id)
-    if not ok:
-        return Reply(reason or texts.FAILED_GENERIC, is_error=True)
-
     return Prepared(target=target, user_id=user_id, chat_id=message.chat.id)
 
 

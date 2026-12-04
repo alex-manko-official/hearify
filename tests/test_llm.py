@@ -137,35 +137,18 @@ def test_translate_language_payload_parses() -> None:
 # -------------------------------------------------------------------- quotas
 
 
-async def test_daily_transcribe_quota_blocks_after_limit(storage) -> None:
-    settings = make_settings(DAILY_TRANSCRIBE_LIMIT=2)
+async def test_transcription_has_no_daily_quota(storage) -> None:
+    """The free-tier cap is gone; only the burst limit still applies to ASR."""
+    settings = make_settings()
     limiter = RateLimiter(storage, settings)
 
-    assert (await limiter.acquire_daily(42))[0] is True
-    await storage.log_usage(
-        user_id=42, chat_id=1, duration=1, asr_ms=1, chars=1, status="ok", model="m"
-    )
-    assert (await limiter.acquire_daily(42))[0] is True
-    await storage.log_usage(
-        user_id=42, chat_id=1, duration=1, asr_ms=1, chars=1, status="ok", model="m"
-    )
-
-    allowed, reason = await limiter.acquire_daily(42)
-    assert allowed is False
-    assert "2 transcriptions" in reason
-
-
-async def test_admin_has_no_daily_transcribe_limit(storage) -> None:
-    settings = make_settings(DAILY_TRANSCRIBE_LIMIT=1, ADMIN_USER_IDS="42")
-    limiter = RateLimiter(storage, settings)
-
-    for _ in range(5):
+    for _ in range(50):
         await storage.log_usage(
             user_id=42, chat_id=1, duration=1, asr_ms=1, chars=1, status="ok", model="m"
         )
-    allowed, reason = await limiter.acquire_daily(42)
-    assert allowed is True
-    assert reason is None
+    # The setting and the check are both gone, so nothing can count a day.
+    assert not hasattr(settings, "daily_transcribe_limit")
+    assert not hasattr(limiter, "acquire_daily")
 
 
 async def test_daily_llm_quota_counts_only_ok(storage) -> None:

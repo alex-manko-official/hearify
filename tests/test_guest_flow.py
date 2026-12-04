@@ -129,3 +129,28 @@ async def test_whitelist_blocks(storage) -> None:
         config=settings,
     )
     assert reply.text == ""
+
+
+async def test_no_daily_cap_on_transcription(storage) -> None:
+    """A heavy user is still allowed: only the per-minute/hour burst applies.
+
+    This is the handler path, not the limiter class: it proves `prepare` no longer
+    consults a daily counter, which is what the free-tier cap used to do.
+    """
+    from app.handlers.common import Prepared, prepare
+
+    settings = make_settings(RATE_PER_USER_MINUTE=100, RATE_PER_USER_HOUR=10_000)
+    limiter = RateLimiter(storage, settings)
+
+    for _ in range(30):
+        await storage.log_usage(
+            user_id=42, chat_id=1, duration=5, asr_ms=1, chars=10, status="ok", model="m"
+        )
+
+    result = await prepare(
+        message=make_voice_message(reply=True),
+        bot=StubBot(),  # type: ignore[arg-type]
+        limiter=limiter,
+        config=settings,
+    )
+    assert isinstance(result, Prepared)

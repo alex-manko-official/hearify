@@ -48,11 +48,7 @@ TOO_LONG = "🎤 Voice message is too long: {duration}. Maximum is {limit}."
 TOO_LONG_AFTER_DOWNLOAD = "🎤 Voice message is too long: {duration}."
 TOO_FREQUENT = "⏳ Too many requests{suffix}. Please slow down."
 
-# --- daily quotas (free tier) ---
-DAILY_TRANSCRIBE_LIMIT = (
-    "⏳ Daily limit reached: {n} transcriptions per 24 hours.\n"
-    "The limit resets as the oldest requests age out."
-)
+# --- daily quota (LLM only; transcription has none) ---
 DAILY_LLM_LIMIT = (
     "⏳ Daily limit reached: {n} translations and summaries per 24 hours.\n"
     "The limit resets as the oldest requests age out."

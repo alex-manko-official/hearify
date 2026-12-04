@@ -58,9 +58,10 @@ All of it is cosmetic and switches off with `ANIMATIONS=False`. Details in [Anim
 | `/stats` | Private | Last 24 h: requests, successes, users, seconds of audio |
 
 - **Open to everyone.** `ALLOWED_USER_IDS` is empty by default; a non-empty list turns the bot into a whitelist.
-- **Free tier** — 10 transcriptions and 3 LLM actions per rolling 24 h. Admins in `ADMIN_USER_IDS` have no limits. See [Free tier and quotas](#free-tier-and-quotas).
-- **Burst protection** — `RATE_PER_USER_MINUTE` / `RATE_PER_USER_HOUR` stop scripted abuse independent of the daily allowance.
-- **Failures are not counted** against either quota.
+- **Unlimited transcriptions** — no daily cap on ASR.
+- **Free tier on AI actions** — 3 translate/summarize actions per rolling 24 h. Admins in `ADMIN_USER_IDS` have no limits. See [Free tier and quotas](#free-tier-and-quotas).
+- **Burst protection** — `RATE_PER_USER_MINUTE` / `RATE_PER_USER_HOUR` stop scripted abuse.
+- **Failures are not counted** against the LLM quota.
 
 ### Privacy
 
@@ -180,16 +181,18 @@ and the original transcript is put back — the message is never left half-edite
 
 ## Free tier and quotas
 
-The bot is open to everyone, and every non-admin user gets a rolling 24-hour
+The bot is open to everyone. **Transcriptions have no daily quota** — only the
+burst limit applies, so a scripted loop is still stopped but a person can
+transcribe as much as they want. Translate and Summarize keep a rolling 24-hour
 allowance:
 
 | Quota | Default |
 |---|---|
-| Transcriptions | 10 per 24 h |
+| Transcriptions | no limit |
 | Translate + Summarize | 3 per 24 h combined |
 
-When a quota runs out the bot says so and does nothing else. Failures do not
-count: only a successful transcription or a successful model answer is recorded.
+When the LLM quota runs out the bot says so and does nothing else. Failures do
+not count: only a successful model answer is recorded.
 
 The window is rolling, not a calendar day — no timezone is involved, and a restart
 of the process cannot hand out a fresh allowance, because everything is counted in
@@ -269,9 +272,8 @@ All settings live in `.env`:
 | `LLM_MAX_TOKENS` | `1024` | Answer length cap |
 | `LLM_TIMEOUT_SECONDS` | `60` | A generation that runs longer ends with an error |
 | `LLM_CACHE_DIR` | `data/llm` | Where model weights are downloaded (keep it on the volume) |
-| `DAILY_TRANSCRIBE_LIMIT` | `10` | Free tier: transcriptions per rolling 24 h |
 | `DAILY_LLM_LIMIT` | `3` | Free tier: translations + summaries per rolling 24 h |
-| `ADMIN_USER_IDS` | *(empty)* | Comma-separated user ids with no daily quotas |
+| `ADMIN_USER_IDS` | *(empty)* | Comma-separated user ids with no LLM quota |
 | `TG_API_IP_FALLBACK` | *(empty)* | Pin `api.telegram.org` to a specific IP |
 | `TG_API_PROXY` | *(empty)* | Reserved |
 
@@ -403,8 +405,8 @@ Telegram calls are captured by a fake `Bot`, and the LLM is a stub.
 ```
 tests/test_text.py          segment → paragraph assembly, truncation
 tests/test_formatting.py    HTML escaping, entity-safe truncation
-tests/test_limits.py        burst and daily quotas, admin bypass
-tests/test_guest_flow.py    handler logic: no voice, too long, quotas
+tests/test_limits.py        burst limits, the LLM quota, admin bypass
+tests/test_guest_flow.py    handler logic: no voice, too long, whitelist
 tests/test_transcripts.py   storage, TTL, schema migration
 tests/test_callbacks.py     callback routing, keyboards, re-run, Back
 tests/test_llm.py           prompt assembly, ChatML, timeouts

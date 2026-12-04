@@ -56,8 +56,7 @@ class Settings(BaseSettings):
     llm_timeout_seconds: int = Field(60, alias="LLM_TIMEOUT_SECONDS")
     llm_cache_dir: Path = Field(ROOT / "data" / "llm", alias="LLM_CACHE_DIR")
 
-    # --- daily quotas (no limits for admins) ---
-    daily_transcribe_limit: int = Field(10, alias="DAILY_TRANSCRIBE_LIMIT")
+    # --- daily quota for AI actions (no limit for admins) ---
     daily_llm_limit: int = Field(3, alias="DAILY_LLM_LIMIT")
     admin_user_ids: str = Field("", alias="ADMIN_USER_IDS")
 
@@ -88,7 +87,7 @@ class Settings(BaseSettings):
 
     @property
     def admins(self) -> set[int]:
-        """Users with no daily quotas."""
+        """Users with no LLM quota."""
         raw = self.admin_user_ids.strip()
         if not raw:
             return set()
