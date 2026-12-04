@@ -432,3 +432,4 @@ Third-party: `faster-whisper` (MIT), `aiogram` (MIT), `ctranslate2` (MIT),
 bundled here).
 
 <!-- deploy test 2026-12-04 -->
+<!-- cache proof 2 -->
