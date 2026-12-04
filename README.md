@@ -295,22 +295,61 @@ Without NSSM: `.\deploy\windows\restart.ps1` runs it as a plain background proce
 
 ---
 
+## Deploying to Coolify
+
+The bot runs as a Coolify application built with the **railpack** buildpack — there
+is no `Dockerfile` in the repo, deliberately: railpack reads `requirements.txt`,
+creates a venv and installs the model dependencies itself. Adding a Dockerfile would
+silently take over the build.
+
+Settings that must not be changed:
+
+| Setting | Value |
+|---|---|
+| Start command | `/app/.venv/bin/python -m app.main` |
+| Port | `8000` |
+| GPU | `--gpus all` |
+| Health check | disabled |
+| `LD_LIBRARY_PATH` | the cublas/cudnn dirs inside the venv |
+
+The health check is off on purpose: ctranslate2 keeps non-daemon threads, so a fatal
+ASR error can leave the process alive with no exit code. A health check would kill a
+container that is still serving nothing, or flap on a healthy one.
+
+### Auto-deploy
+
+Pushing to `main` deploys itself with about a minute of latency. Coolify cannot poll
+a repository in this build, and the box has no public URL for a GitHub webhook, so a
+systemd timer on the box watches GitHub instead:
+
+```bash
+systemctl status hearify-autodeploy.timer
+journalctl -u hearify-autodeploy.service -n 30 -o cat
+```
+
+See [`deploy/autodeploy/README.md`](deploy/autodeploy/README.md) for the script, the
+retry rules and the recovery steps.
+
+---
+
 ## Tests
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-66 tests, no network and no model download: ASR is replaced by `FakeEngine`,
-Telegram calls are captured by a fake `Bot`.
+104 tests, no network and no model download: ASR is replaced by `FakeEngine`,
+Telegram calls are captured by a fake `Bot`, and the LLM is a stub.
 
 ```
 tests/test_text.py          segment → paragraph assembly, truncation
 tests/test_formatting.py    HTML escaping, entity-safe truncation
-tests/test_limits.py        rate limiting, dedup markers
-tests/test_guest_flow.py    handler logic: no voice, too long, whitelist
+tests/test_limits.py        burst and daily quotas, admin bypass
+tests/test_guest_flow.py    handler logic: no voice, too long, quotas
 tests/test_transcripts.py   storage, TTL, schema migration
 tests/test_callbacks.py     callback routing, keyboards, re-run
+tests/test_llm.py           prompt assembly, ChatML, timeouts
+tests/test_animation.py     progress frames, reaction, the stop() race
 ```
 
 Lint and format:
