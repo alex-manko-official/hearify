@@ -180,28 +180,6 @@ class ProgressReporter:
                 await task
 
 
-async def react(bot, chat_id: int, message_id: int, emoji: str | None) -> None:
-    """Best-effort reaction. ``None`` clears whatever reaction is there.
-
-    Bots may only react in chats that allow reactions, and private-chat messages
-    of the user are the usual target. Every failure is swallowed on purpose:
-    decoration must never be the reason a request fails.
-    """
-    from aiogram.types import ReactionTypeEmoji
-
-    reaction = None
-    if emoji:
-        reaction = [ReactionTypeEmoji(type="emoji", emoji=emoji)]
-    try:
-        await bot.set_message_reaction(
-            chat_id=chat_id,
-            message_id=message_id,
-            reaction=reaction,
-        )
-    except Exception as exc:
-        log.debug("reaction %r failed: %s", emoji, exc)
-
-
 class Typing:
     """Keeps the "bot is typing…" indicator alive for the duration of a block."""
 

@@ -45,10 +45,9 @@ The last two are hidden entirely while `GPU_ACTIONS=False`. They need the local 
 | | |
 |---|---|
 | **Progress bar** | The placeholder message animates through `Downloading → Listening → Writing → Almost there` with a percentage and elapsed seconds |
-| **Reactions** | 👀 on the source voice message while working, ✅ on success, 😢 on failure — including guest chats |
 | **`typing…`** | Private chats only; guest mode cannot use it because the bot is not a member |
 
-All three are cosmetic and switch off with `ANIMATIONS=False`. Details in [Animation](#animation).
+All of it is cosmetic and switches off with `ANIMATIONS=False`. Details in [Animation](#animation).
 
 ### Commands and limits
 
@@ -105,13 +104,12 @@ There is no typing indicator in guest mode: the bot is not a chat member, so
 ### Animation
 
 Telegram bots have no native progress bar, so the only animation available is
-editing one message repeatedly. Three things animate, all cosmetic and all
+editing one message repeatedly. Two things animate, both cosmetic and both
 disableable with `ANIMATIONS=False`:
 
 | What | Where | Notes |
 |---|---|---|
 | Progress bar with stage labels | The placeholder message | Flows through `Downloading → Listening → Writing → Almost there` |
-| Reactions on the source voice message | Any chat | 👀 while working, ✅ on success, 😢 on failure |
 | `typing…` indicator | Private chat only | Guest mode cannot use it — see above |
 
 The bar is an edit loop, and that imposes two hard rules, both covered by tests:
@@ -262,7 +260,7 @@ All settings live in `.env`:
 | `LOG_LEVEL` | `INFO` | |
 | `MAX_MESSAGE_CHARS` | `4096` | Transcript is truncated to fit one message |
 | `TRANSCRIPT_TTL_HOURS` | `24` | How long transcript text is kept for buttons |
-| `ANIMATIONS` | `True` | Progress bar, reactions and the typing hint |
+| `ANIMATIONS` | `True` | Progress bar and the typing hint |
 | `ANIMATION_INTERVAL_SECONDS` | `1.2` | Delay between bar frames (Telegram allows ~1 edit/s) |
 | `GPU_ACTIONS` | `False` | Show Translate/Summarize buttons; also builds the local LLM |
 | `LLM_MODEL` | `jncraton/Qwen2.5-7B-Instruct-ct2-int8` | CTranslate2 model used for Translate/Summarize |
@@ -395,7 +393,7 @@ tests/test_guest_flow.py    handler logic: no voice, too long, quotas
 tests/test_transcripts.py   storage, TTL, schema migration
 tests/test_callbacks.py     callback routing, keyboards, re-run
 tests/test_llm.py           prompt assembly, ChatML, timeouts
-tests/test_animation.py     progress frames, reaction, the stop() race
+tests/test_animation.py     progress frames, the stop() race
 ```
 
 Lint and format:

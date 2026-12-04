@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     transcript_ttl_hours: int = Field(24, alias="TRANSCRIPT_TTL_HOURS")
     gpu_actions: bool = Field(False, alias="GPU_ACTIONS")
 
-    # --- animated progress (progress bar, typing indicator, reactions) ---
+    # --- animated progress (progress bar, typing indicator) ---
     animations: bool = Field(True, alias="ANIMATIONS")
     # Telegram tolerates roughly one edit per second per chat; 1.2 s gives room
     # for the first immediate frame plus paced ones without hitting flood limits.

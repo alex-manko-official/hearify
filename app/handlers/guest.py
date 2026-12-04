@@ -106,12 +106,6 @@ def build_router() -> Router:
             log.exception("guest_message: could not send placeholder")
             sent = None
 
-        # The source voice message is in this chat, so the reaction is visible
-        # right where the user is looking while the transcript is being made.
-        source_id = early.target.source_message_id
-        if config.animations and source_id:
-            await animation.react(bot, message.chat.id, source_id, texts.REACTION_SEEN)
-
         inline_id = sent.inline_message_id if sent is not None else None
         edit = None
         if frames and inline_id:
@@ -129,10 +123,6 @@ def build_router() -> Router:
             result = await run(early, service=service)
         finally:
             await reporter.stop()
-
-        if config.animations and source_id:
-            emoji = texts.REACTION_FAILED if result.is_error else texts.REACTION_DONE
-            await animation.react(bot, message.chat.id, source_id, emoji)
 
         keyboard = (
             main_keyboard(timestamps_visible=False, gpu_actions=config.gpu_actions)
@@ -227,7 +217,6 @@ def build_router() -> Router:
             return
 
         status = await message.answer(texts.BUSY)
-        source_id = None
         try:
             early = await prepare(message=message, bot=bot, limiter=limiter, config=config)
             if isinstance(early, Reply):
@@ -238,9 +227,6 @@ def build_router() -> Router:
                 return
 
             frames = animation.transcription_frames() if config.edited_progress else ()
-            source_id = early.target.source_message_id
-            if config.animations and source_id:
-                await animation.react(bot, message.chat.id, source_id, texts.REACTION_SEEN)
 
             async def edit(text: str) -> None:
                 await status.edit_text(text)
@@ -255,10 +241,6 @@ def build_router() -> Router:
                 result = await run(early, service=service)
             finally:
                 await reporter.stop()
-
-            if config.animations and source_id:
-                emoji = texts.REACTION_FAILED if result.is_error else texts.REACTION_DONE
-                await animation.react(bot, message.chat.id, source_id, emoji)
 
             keyboard = (
                 main_keyboard(timestamps_visible=False, gpu_actions=config.gpu_actions)

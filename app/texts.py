@@ -39,11 +39,6 @@ STAGE_LISTEN = "Listening"
 STAGE_WRITE = "Writing it down"
 STAGE_DONE = "Almost there"
 
-# --- reactions on the source voice message ---
-REACTION_SEEN = "👀"
-REACTION_DONE = "✅"
-REACTION_FAILED = "😢"
-
 # --- errors and limits ---
 NO_VOICE = "🎤 No voice message found. Reply to a voice message and mention @{username}."
 NO_SPEECH = "🎤 No speech detected in that voice message."
