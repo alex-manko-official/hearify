@@ -430,3 +430,5 @@ MIT — see [LICENSE](LICENSE).
 Third-party: `faster-whisper` (MIT), `aiogram` (MIT), `ctranslate2` (MIT),
 `PyAV` (BSD-3-Clause), Whisper model weights (MIT, downloaded at runtime — not
 bundled here).
+
+<!-- deploy test 2026-12-04 -->
