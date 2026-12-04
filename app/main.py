@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
+import os
 import sys
+from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Any
 
 # Позволяет запускать `python app\main.py` без -m и без PYTHONPATH.
 if __package__ in (None, ""):
@@ -14,6 +16,7 @@ if __package__ in (None, ""):
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
+from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import ErrorEvent, Update
 
 from app.asr.engine import build_engine, init_warmup_audio
@@ -63,6 +66,48 @@ async def on_error(event: ErrorEvent) -> None:
     log.exception("unhandled error in update %s", event.update.update_id)
 
 
+STARTUP_RETRY_INITIAL = 2.0
+STARTUP_RETRY_MAX = 60.0
+
+
+async def _connect(
+    bot: Bot,
+    *,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    initial_delay: float = STARTUP_RETRY_INITIAL,
+    max_delay: float = STARTUP_RETRY_MAX,
+) -> Any:
+    """Handshake with Telegram, retrying forever on network errors.
+
+    Telegram is reachable from this box only through a pinned datacenter IP, and
+    the provider still drops individual connections. A single reset during the
+    first handshake used to kill the process before polling ever started.
+
+    Retrying here is safe and idempotent: ``getMe`` and ``deleteWebhook`` change
+    nothing that a repeat would break. Non-network errors (a revoked token, a
+    400) are raised immediately — retrying those would just spin.
+    """
+    delay = initial_delay
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            me = await bot.get_me()
+            await bot.delete_webhook(drop_pending_updates=False)
+            if attempt > 1:
+                log.info("connected to Telegram after %d attempts", attempt)
+            return me
+        except TelegramNetworkError as exc:
+            log.warning(
+                "Telegram handshake failed (attempt %d): %s; retrying in %.0f s",
+                attempt,
+                exc,
+                delay,
+            )
+            await sleep(delay)
+            delay = min(delay * 2, max_delay)
+
+
 async def trace_updates(event: Update) -> None:
     """Diagnostics: log every incoming update, including unhandled ones."""
     if event.guest_message:
@@ -103,7 +148,7 @@ async def main() -> None:
         ),
         session=session_with_fallback(settings.api_ip_fallback),
     )
-    me = await bot.get_me()
+    me = await _connect(bot)
     feats = []
     feats.append(f"guest={me.supports_guest_queries}")
     feats.append(f"inline={me.supports_inline_queries}")
@@ -121,8 +166,6 @@ async def main() -> None:
             log.info("inline mode выключен")
         except Exception as exc:
             log.error("не смог выключить inline mode: %s", exc)
-
-    await bot.delete_webhook(drop_pending_updates=False)
 
     limiter = RateLimiter(storage, settings)
     service = TranscriptionService(bot, engine, storage, limiter, settings)
@@ -150,5 +193,18 @@ async def main() -> None:
 if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    with contextlib.suppress(KeyboardInterrupt):
+    exit_code = 1
+    try:
         asyncio.run(main())
+        exit_code = 0
+    except KeyboardInterrupt:
+        exit_code = 0
+    finally:
+        # ctranslate2 starts non-daemon worker threads and never stops them. If
+        # the loop unwinds, CPython still waits for those threads at interpreter
+        # exit, so the process hangs around looking alive while doing nothing —
+        # Docker sees "Up" and, with the health check off, never restarts it. That
+        # is how a single failed handshake left the bot dead and unreported.
+        # Exiting hard after the loop is done is the only reliable way out.
+        logging.shutdown()
+        os._exit(exit_code)
