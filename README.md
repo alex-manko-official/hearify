@@ -13,6 +13,62 @@ Built on `aiogram 3.34` (Telegram Bot API 10.5, guest mode) and `faster-whisper`
 
 ---
 
+## Features
+
+### Transcribing
+
+| | |
+|---|---|
+| **Works without being added** | Reply to a voice message in any chat and mention `@HearifyBot`. Guest mode hands the bot the message it replies to, so membership is not needed. Works in group chats and in private conversations between two people. |
+| **Private chat** | Send a voice message, video note, audio file — or a document whose MIME type is `audio/*` or `video/*`. |
+| **Video notes and videos** | Both are accepted; the audio track is extracted. |
+| **Language** | Detected automatically. A transcript is **never translated**: it stays in the source language. |
+| **Long audio** | Up to `MAX_VOICE_SECONDS` (600 s / 10 min by default). Anything longer is refused **before** download, so no bandwidth is spent. |
+| **Truncation** | A transcript longer than `MAX_MESSAGE_CHARS` (4096) is cut to fit one Telegram message. |
+
+### Result buttons
+
+Every transcript arrives with an inline keyboard. A button edits **the same message** — the chat never fills with duplicates. Every submenu has a `← Back` that returns to the main keyboard.
+
+| Button | What it does |
+|---|---|
+| `⏱ Timestamps` / `📄 Plain text` | Toggle between paragraphs and `[00:12] text` blocks |
+| `🔁 Transcribe as…` → `RU` / `EN` / `Auto` | Re-run ASR on the original audio with a fixed language, or back to auto-detect |
+| `🗑 Delete` | Clear the transcript (guest) or delete the message (private chat) |
+| `🌐 Translate` → `EN` / `RU` | Translate into English or Russian with the local model |
+| `📝 Summarize` | A short summary written by the local model |
+
+The last two are hidden entirely while `GPU_ACTIONS=False`. They need the local LLM — see [Local LLM](#local-llm-translate--summarize).
+
+### Progress and feedback
+
+| | |
+|---|---|
+| **Progress bar** | The placeholder message animates through `Downloading → Listening → Writing → Almost there` with a percentage and elapsed seconds |
+| **Reactions** | 👀 on the source voice message while working, ✅ on success, 😢 on failure — including guest chats |
+| **`typing…`** | Private chats only; guest mode cannot use it because the bot is not a member |
+
+All three are cosmetic and switch off with `ANIMATIONS=False`. Details in [Animation](#animation).
+
+### Commands and limits
+
+| Command | Where | What it does |
+|---|---|---|
+| `/start` | Private | Short intro and how to summon the bot |
+| `/help` | Private | Full instructions |
+| `/stats` | Private | Last 24 h: requests, successes, users, seconds of audio |
+
+- **Open to everyone.** `ALLOWED_USER_IDS` is empty by default; a non-empty list turns the bot into a whitelist.
+- **Free tier** — 10 transcriptions and 3 LLM actions per rolling 24 h. Admins in `ADMIN_USER_IDS` have no limits. See [Free tier and quotas](#free-tier-and-quotas).
+- **Burst protection** — `RATE_PER_USER_MINUTE` / `RATE_PER_USER_HOUR` stop scripted abuse independent of the daily allowance.
+- **Failures are not counted** against either quota.
+
+### Privacy
+
+Audio is downloaded, transcribed and discarded. Only the transcript text and the original `file_id` are kept, and only for `TRANSCRIPT_TTL_HOURS` (24 h) — they exist so the buttons can work. Model weights run locally; no audio or text leaves the machine. See [Data policy](#data-policy).
+
+---
+
 ## How it works
 
 ```
@@ -87,19 +143,9 @@ The transcript itself is never translated: it stays in the language Whisper dete
 
 ### Buttons
 
-Under each transcript there is an inline keyboard. Pressing a button edits **the
-same message** — no new messages in the chat.
-
-| Button | What it does |
-|---|---|
-| `⏱ Timestamps` / `📄 Plain text` | Toggle between paragraphs and `[00:12] text` blocks |
-| `🔁 Transcribe as…` → `RU` / `EN` / `Auto` | Re-run ASR on the original audio with a fixed language |
-| `🗑 Delete` | Clear the transcript (guest) or delete the message (private chat) |
-| `🌐 Translate` → `EN` / `RU` | Translate the transcript into English or Russian |
-| `📝 Summarize` | A short summary written by the local model |
-
-The last two require a local LLM — see [Local LLM](#local-llm-translate--summarize).
-They are hidden entirely while `GPU_ACTIONS=False`.
+Under each transcript there is an inline keyboard; the button list lives in
+[Features](#result-buttons). Pressing a button edits **the same message** — no new
+messages in the chat.
 
 Callbacks arrive with `inline_message_id` (guest) or `chat_id` + `message_id`
 (private chat), so the handler resolves the target with one rule.
@@ -338,7 +384,7 @@ retry rules and the recovery steps.
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-104 tests, no network and no model download: ASR is replaced by `FakeEngine`,
+106 tests, no network and no model download: ASR is replaced by `FakeEngine`,
 Telegram calls are captured by a fake `Bot`, and the LLM is a stub.
 
 ```

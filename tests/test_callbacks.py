@@ -9,8 +9,9 @@ from app.asr.engine import Segment
 from app.config import Settings
 from app.handlers.callbacks import _target, _timed_body
 from app.services import keyboards as kb
+from app.services.limits import RateLimiter
 from app.storage.db import Storage
-from app.storage.transcripts import STATE_TIMES, TranscriptRecord, message_key
+from app.storage.transcripts import STATE_OK, STATE_TIMES, TranscriptRecord, message_key
 
 
 def make_settings(**kw) -> Settings:
@@ -94,6 +95,18 @@ def record(key: str = "inline-1", **kw) -> TranscriptRecord:
     }
     base.update(kw)
     return TranscriptRecord(**base)
+
+
+class _NoLlm:
+    """A model that fails loudly if anything actually calls it."""
+
+    model_name = "none"
+
+    async def warmup(self) -> None:
+        return None
+
+    async def generate(self, system: str, user: str) -> str:
+        raise AssertionError("Back must never call the model")
 
 
 class FakeService:
@@ -183,12 +196,38 @@ def test_every_button_callback_data_parses() -> None:
         kb.main_keyboard(timestamps_visible=False, gpu_actions=True),
         kb.main_keyboard(timestamps_visible=True, gpu_actions=False),
         kb.rerun_keyboard(timestamps_visible=False, gpu_actions=False),
+        kb.translate_keyboard(timestamps_visible=False),
     ]
     for markup in markups:
         for row in markup.inline_keyboard:
             for btn in row:
                 parsed = kb.TranscriptAction.unpack(btn.callback_data)
                 assert parsed.action
+
+
+def _back_button(markup) -> kb.TranscriptAction:
+    backs = [
+        kb.TranscriptAction.unpack(btn.callback_data)
+        for row in markup.inline_keyboard
+        for btn in row
+        if "Back" in btn.text
+    ]
+    assert len(backs) == 1, "every submenu needs exactly one Back button"
+    return backs[0]
+
+
+def test_back_in_rerun_menu_is_a_pure_return() -> None:
+    """Back used to send ACTION_TIMES, which flipped the view instead of returning.
+
+    The user pressed Back to leave a submenu and got a different rendering of the
+    transcript, needing a second press to get back. Both submenus must send BACK.
+    """
+    for markup in (
+        kb.rerun_keyboard(timestamps_visible=False, gpu_actions=True),
+        kb.translate_keyboard(timestamps_visible=False),
+    ):
+        assert _back_button(markup).action == kb.ACTION_BACK
+        assert _back_button(markup).arg == ""
 
 
 def test_callback_data_roundtrip() -> None:
@@ -355,6 +394,34 @@ async def test_times_action_sets_state(storage) -> None:
     )
     assert rec.state == STATE_TIMES
     assert "[0:00]" in bot.edits[-1].text
+
+
+async def test_back_returns_without_changing_the_view(storage) -> None:
+    """Back from a submenu must not toggle timestamps or touch the stored text."""
+    import inspect
+
+    from app.handlers.callbacks import on_action
+
+    await storage.transcripts.save(record(state=STATE_OK))
+    bot = FakeBot()
+    settings = make_settings()
+    await on_action(
+        guest_cb("t:back:", bot=bot),
+        kb.TranscriptAction(action=kb.ACTION_BACK),
+        bot=bot,
+        storage=storage,
+        config=settings,
+        service=FakeService(),
+        # Back never reaches the model; a stub that explodes proves it.
+        llm=_NoLlm(),
+        limiter=RateLimiter(storage, settings),
+    )
+    assert bot.edits, "Back should rewrite the message"
+    assert "[0:00]" not in bot.edits[-1].text  # view was plain, stays plain
+    assert "привет" in bot.edits[-1].text
+    got = await storage.transcripts.get("inline-1")
+    assert got is not None and got.state == STATE_OK
+    assert inspect.iscoroutinefunction(on_action)
 
 
 def test_fake_service_matches_real_signature() -> None:

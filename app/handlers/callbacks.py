@@ -29,7 +29,7 @@ from app.services.limits import RateLimiter
 from app.services.media import VoiceTarget, fmt_duration
 from app.services.transcribe import TranscriptionService
 from app.storage.db import Storage
-from app.storage.transcripts import STATE_TIMES, TranscriptRecord, message_key
+from app.storage.transcripts import STATE_OK, STATE_TIMES, TranscriptRecord, message_key
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +107,13 @@ async def on_action(
 
         if action == kb.ACTION_TIMES:
             await _do_times(cb, bot, rec, config, want_times=callback_data.arg != "plain")
+        elif action == kb.ACTION_BACK:
+            # Submenus (rerun, translate) leave the message showing a question.
+            # "Back" must restore the transcript and the main keyboard without
+            # toggling anything: switching the view here would mean the user has
+            # to press Back twice to get where they were.
+            await cb.answer()
+            await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
         elif action == kb.ACTION_RERUN and not callback_data.arg:
             # первый клик: показать выбор языка
             await cb.answer()
@@ -232,7 +239,7 @@ async def _do_times(
         header = texts_actions.PLAIN_HEADER
 
     text = f"{header} · {fmt_duration(rec.duration)}\n\n{body}"
-    state = STATE_TIMES if want_times else "ok"
+    state = STATE_TIMES if want_times else STATE_OK
     await cb.answer()
     await _edit(
         bot,
@@ -475,7 +482,12 @@ async def _restore(
     chat_id: int | None,
     message_id: int | None,
 ) -> None:
-    """Put the original transcript back so the message is never left with 'busy'."""
+    """Put the original transcript back so the message is never left with 'busy'.
+
+    Restores ``text_html`` verbatim — the same thing the user saw before entering
+    a submenu. Rendering a header here would change the message on an action that
+    is supposed to be a no-op besides returning.
+    """
     await _edit(
         bot,
         inline_message_id=inline_id,
