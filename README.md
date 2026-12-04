@@ -433,3 +433,4 @@ bundled here).
 
 <!-- deploy test 2026-12-04 -->
 <!-- cache proof 2 -->
+<!-- autodeploy test -->
