@@ -42,6 +42,19 @@ class Settings(BaseSettings):
     transcript_ttl_hours: int = Field(24, alias="TRANSCRIPT_TTL_HOURS")
     gpu_actions: bool = Field(False, alias="GPU_ACTIONS")
 
+    # --- local LLM (Translate / Summarize) ---
+    llm_model: str = Field("jncraton/Qwen2.5-7B-Instruct-ct2-int8", alias="LLM_MODEL")
+    llm_device: str = Field("cuda", alias="LLM_DEVICE")
+    llm_compute_type: str = Field("int8", alias="LLM_COMPUTE_TYPE")
+    llm_max_tokens: int = Field(1024, alias="LLM_MAX_TOKENS")
+    llm_timeout_seconds: int = Field(60, alias="LLM_TIMEOUT_SECONDS")
+    llm_cache_dir: Path = Field(ROOT / "data" / "llm", alias="LLM_CACHE_DIR")
+
+    # --- daily quotas (no limits for admins) ---
+    daily_transcribe_limit: int = Field(10, alias="DAILY_TRANSCRIBE_LIMIT")
+    daily_llm_limit: int = Field(3, alias="DAILY_LLM_LIMIT")
+    admin_user_ids: str = Field("", alias="ADMIN_USER_IDS")
+
     @field_validator("asr_language")
     @classmethod
     def _empty_to_none(cls, v: str) -> str:
@@ -66,6 +79,17 @@ class Settings(BaseSettings):
         if not self.whitelist:
             return True
         return user_id in self.whitelist
+
+    @property
+    def admins(self) -> set[int]:
+        """Users with no daily quotas."""
+        raw = self.admin_user_ids.strip()
+        if not raw:
+            return set()
+        return {int(x) for x in raw.split(",") if x.strip()}
+
+    def is_admin(self, user_id: int | None) -> bool:
+        return user_id is not None and user_id in self.admins
 
 
 settings = Settings()  # type: ignore[call-arg]

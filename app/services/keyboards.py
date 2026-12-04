@@ -87,3 +87,13 @@ def rerun_keyboard(*, timestamps_visible: bool, gpu_actions: bool) -> InlineKeyb
 def back_keyboard(*, timestamps_visible: bool, gpu_actions: bool) -> InlineKeyboardMarkup:
     """Назад к основным действиям."""
     return main_keyboard(timestamps_visible=timestamps_visible, gpu_actions=gpu_actions)
+
+
+TRANSLATE_LANGS = [("🇬🇧 English", "en"), ("🇷🇺 Russian", "ru")]
+
+
+def translate_keyboard(*, timestamps_visible: bool) -> InlineKeyboardMarkup:
+    """Language choice for translation."""
+    rows = [[_btn(label, ACTION_TRANSLATE, code) for label, code in TRANSLATE_LANGS]]
+    rows.append([_btn("← Back", ACTION_TIMES, "plain" if timestamps_visible else "times")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)

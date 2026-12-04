@@ -16,16 +16,16 @@ RERUN_BUSY = "🔁 Transcribing again…"
 RERUN_NO_FILE = "🔁 The original audio is no longer available."
 RERUN_FAILED = "😔 Re-run failed. The previous transcript is kept."
 
-# --- GPU-only placeholders ---
-TRANSLATE_PLACEHOLDER = (
-    "🌐 <b>Translate</b>\n\n"
-    "Translation needs a local model that runs on the GPU box.\n"
-    "Not enabled on this machine."
-)
-SUMMARIZE_PLACEHOLDER = (
-    "📝 <b>Summarize</b>\n\n"
-    "Summarization needs a local LLM that runs on the GPU box.\n"
-    "Not enabled on this machine."
+# --- LLM actions ---
+TRANSLATE_BUSY = "🌐 Translating…"
+TRANSLATE_CHOOSE = "🌐 <b>Translate to</b>"
+TRANSLATE_RESULT_HEADER = "🌐 <b>Translated to {lang}</b>"
+SUMMARIZE_BUSY = "📝 Summarizing…"
+SUMMARIZE_HEADER = "📝 <b>Summary</b>"
+LLM_FAILED = "😔 The model could not answer. Original text is kept."
+LLM_UNAVAILABLE = (
+    "🌐 <b>Local model is not available</b>\n\n"
+    "This instance runs without an LLM, so translation and summarization are off."
 )
 
 # --- errors ---

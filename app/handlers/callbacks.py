@@ -11,6 +11,7 @@ message, личка — наоборот. В режиме "inline" личка т
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from aiogram import Bot, Router
@@ -19,8 +20,11 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup
 
 from app import texts_actions
 from app.config import Settings
+from app.llm import prompts
+from app.llm.engine import LlmTimeout, LlmUnavailable, TextGenerator
 from app.services import keyboards as kb
-from app.services.formatting import escape, plain
+from app.services.formatting import escape, fit_escaped, plain, unescape
+from app.services.limits import RateLimiter
 from app.services.media import VoiceTarget, fmt_duration
 from app.services.transcribe import TranscriptionService
 from app.storage.db import Storage
@@ -78,6 +82,8 @@ async def on_action(
     storage: Storage,
     config: Settings,
     service: TranscriptionService,
+    llm: TextGenerator,
+    limiter: RateLimiter,
 ) -> None:
     inline_id, chat_id, message_id = _target(cb)
     action = callback_data.action
@@ -128,23 +134,34 @@ async def on_action(
                 chat_id=chat_id,
                 message_id=message_id,
             )
-        elif action in kb.GPU_ONLY:
-            placeholder = (
-                texts_actions.TRANSLATE_PLACEHOLDER
-                if action == kb.ACTION_TRANSLATE
-                else texts_actions.SUMMARIZE_PLACEHOLDER
-            )
+        elif action == kb.ACTION_TRANSLATE and not callback_data.arg:
+            # first click: pick the target language
             await cb.answer()
             await _edit(
                 bot,
                 inline_message_id=inline_id,
                 chat_id=chat_id,
                 message_id=message_id,
-                text=placeholder,
-                markup=kb.back_keyboard(
+                text=texts_actions.TRANSLATE_CHOOSE,
+                markup=kb.translate_keyboard(
                     timestamps_visible=rec.state == STATE_TIMES,
-                    gpu_actions=config.gpu_actions,
                 ),
+            )
+        elif action in kb.GPU_ONLY:
+            await _do_llm(
+                cb,
+                bot,
+                rec,
+                key,
+                storage,
+                config,
+                llm,
+                limiter,
+                action=action,
+                arg=callback_data.arg,
+                inline_id=inline_id,
+                chat_id=chat_id,
+                message_id=message_id,
             )
         else:
             await cb.answer(texts_actions.CALLBACK_EXPIRED, show_alert=True)
@@ -308,6 +325,137 @@ async def _do_rerun(
     log.info("rerun ok key=%s lang=%s chars=%d", key, label, len(result.text))
 
 
+async def _do_llm(
+    cb: CallbackQuery,
+    bot: Bot,
+    rec: TranscriptRecord,
+    key: str,
+    storage: Storage,
+    config: Settings,
+    llm: TextGenerator,
+    limiter: RateLimiter,
+    *,
+    action: str,
+    arg: str,
+    inline_id: str | None,
+    chat_id: int | None,
+    message_id: int | None,
+) -> None:
+    """Translate or summarize the transcript with the local model."""
+    user_id = cb.from_user.id if cb.from_user else 0
+
+    # Quota first: no point loading a 4.5 GB model to refuse the request.
+    allowed, reason = await limiter.acquire_llm(user_id, action)
+    if not allowed:
+        await cb.answer(reason or texts_actions.LLM_FAILED[:200], show_alert=True)
+        return
+
+    busy = (
+        texts_actions.TRANSLATE_BUSY
+        if action == kb.ACTION_TRANSLATE
+        else texts_actions.SUMMARIZE_BUSY
+    )
+    await cb.answer(busy)
+    await _edit(
+        bot,
+        inline_message_id=inline_id,
+        chat_id=chat_id,
+        message_id=message_id,
+        text=busy,
+        markup=None,
+    )
+
+    source = unescape(rec.text_html)  # model must see real characters, not entities
+    try:
+        if action == kb.ACTION_TRANSLATE:
+            system, user = prompts.translate_prompt(source)
+            lang_code = arg or "en"
+            if lang_code == "ru":
+                system = system.replace("into English", "into Russian")
+            header = texts_actions.TRANSLATE_RESULT_HEADER.format(
+                lang="Russian" if lang_code == "ru" else "English"
+            )
+        else:
+            system, user = prompts.summarize_prompt(source)
+            header = texts_actions.SUMMARIZE_HEADER
+
+        answer = await asyncio.wait_for(
+            llm.generate(system, user),
+            timeout=config.llm_timeout_seconds,
+        )
+    except LlmUnavailable:
+        await limiter.record_llm(user_id, action, ok=False)
+        await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
+        await cb.answer(texts_actions.LLM_UNAVAILABLE[:200], show_alert=True)
+        return
+    except (TimeoutError, LlmTimeout):
+        log.warning("llm timeout action=%s key=%s", action, key)
+        await limiter.record_llm(user_id, action, ok=False)
+        await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
+        await cb.answer(texts_actions.LLM_FAILED[:200], show_alert=True)
+        return
+    except Exception:
+        log.exception("llm failed action=%s key=%s", action, key)
+        await limiter.record_llm(user_id, action, ok=False)
+        await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
+        await cb.answer(texts_actions.LLM_FAILED[:200], show_alert=True)
+        return
+
+    answer = (answer or "").strip()
+    if not answer:
+        log.warning("llm returned empty answer action=%s key=%s", action, key)
+        await limiter.record_llm(user_id, action, ok=False)
+        await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
+        await cb.answer(texts_actions.LLM_FAILED[:200], show_alert=True)
+        return
+
+    await limiter.record_llm(user_id, action, ok=True)
+    body = plain(answer)
+    # A 1024-token answer can exceed one Telegram message after escaping.
+    text = fit_escaped(f"{header}\n\n{body}", config.max_message_chars)
+    await _edit(
+        bot,
+        inline_message_id=inline_id,
+        chat_id=chat_id,
+        message_id=message_id,
+        text=text,
+        markup=kb.back_keyboard(
+            timestamps_visible=rec.state == STATE_TIMES,
+            gpu_actions=config.gpu_actions,
+        ),
+    )
+    log.info(
+        "llm ok action=%s key=%s lang=%s chars=%d",
+        action,
+        key,
+        arg or "-",
+        len(body),
+    )
+
+
+async def _restore(
+    cb: CallbackQuery,
+    bot: Bot,
+    rec: TranscriptRecord,
+    config: Settings,
+    inline_id: str | None,
+    chat_id: int | None,
+    message_id: int | None,
+) -> None:
+    """Put the original transcript back so the message is never left with 'busy'."""
+    await _edit(
+        bot,
+        inline_message_id=inline_id,
+        chat_id=chat_id,
+        message_id=message_id,
+        text=rec.text_html,
+        markup=kb.main_keyboard(
+            timestamps_visible=rec.state == STATE_TIMES,
+            gpu_actions=config.gpu_actions,
+        ),
+    )
+
+
 def _timed_body(rec: TranscriptRecord, max_chars: int = 4096) -> str:
     """Блоки с таймкодами. Пересобирается из сегментов, текст не дублируется."""
     if not rec.segments:
@@ -335,6 +483,8 @@ def build_router() -> Router:
         storage: Storage,
         config: Settings,
         service: TranscriptionService,
+        llm: TextGenerator,
+        limiter: RateLimiter,
     ) -> None:
         await on_action(
             cb,
@@ -343,6 +493,8 @@ def build_router() -> Router:
             storage=storage,
             config=config,
             service=service,
+            llm=llm,
+            limiter=limiter,
         )
 
     return router

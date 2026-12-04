@@ -20,6 +20,7 @@ from app.asr.engine import build_engine, init_warmup_audio
 from app.config import ROOT, settings
 from app.handlers.callbacks import build_router as build_callbacks_router
 from app.handlers.guest import build_router
+from app.llm.engine import build_llm
 from app.services.limits import RateLimiter
 from app.services.transcribe import TranscriptionService
 from app.storage.db import Storage
@@ -125,12 +126,14 @@ async def main() -> None:
 
     limiter = RateLimiter(storage, settings)
     service = TranscriptionService(bot, engine, storage, limiter, settings)
+    llm = build_llm(settings)
 
     dp = Dispatcher()
     dp["service"] = service
     dp["limiter"] = limiter
     dp["config"] = settings
     dp["storage"] = storage
+    dp["llm"] = llm
     dp.errors.register(on_error)
     dp.update.register(trace_updates)
     dp.include_router(build_router())

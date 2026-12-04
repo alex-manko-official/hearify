@@ -23,6 +23,15 @@ def plain(text: str) -> str:
     return escape(text.strip())
 
 
+def unescape(text: str) -> str:
+    """The inverse of `plain`: back to the characters the speaker actually said.
+
+    Needed before handing a stored transcript to a model — otherwise it sees
+    `&lt;b&gt;` instead of `<b>` and may translate the entities.
+    """
+    return html.unescape(text)
+
+
 def bold(value: str) -> str:
     return f"<b>{escape(value)}</b>"
 

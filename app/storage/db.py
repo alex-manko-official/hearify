@@ -32,6 +32,16 @@ CREATE TABLE IF NOT EXISTS seen (
     ts REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_seen_ts ON seen(ts);
+
+-- LLM actions are counted separately from transcriptions: the daily limits differ.
+CREATE TABLE IF NOT EXISTS llm_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    user_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_user_ts ON llm_usage(user_id, ts);
 """
 
 
@@ -119,3 +129,19 @@ class Storage:
         )
         row = await cur.fetchone()
         return dict(row) if row else {}
+
+    # --- LLM quota ---
+    async def count_llm_since(self, user_id: int, since_ts: float) -> int:
+        cur = await self.db.execute(
+            "SELECT COUNT(*) AS n FROM llm_usage WHERE user_id = ? AND ts >= ? AND ok = 1",
+            (user_id, since_ts),
+        )
+        row = await cur.fetchone()
+        return int(row["n"]) if row else 0
+
+    async def log_llm(self, *, user_id: int, action: str, ok: bool = True) -> None:
+        await self.db.execute(
+            "INSERT INTO llm_usage (ts, user_id, action, ok) VALUES (?, ?, ?, ?)",
+            (time.time(), user_id, action, 1 if ok else 0),
+        )
+        await self.db.commit()

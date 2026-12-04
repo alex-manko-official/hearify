@@ -64,13 +64,63 @@ same message** — no new messages in the chat.
 | `⏱ Timestamps` / `📄 Plain text` | Toggle between paragraphs and `[00:12] text` blocks |
 | `🔁 Transcribe as…` → `RU` / `EN` / `Auto` | Re-run ASR on the original audio with a fixed language |
 | `🗑 Delete` | Clear the transcript (guest) or delete the message (private chat) |
-| `🌐 Translate`, `📝 Summarize` | Only when `GPU_ACTIONS=True`; otherwise hidden |
+| `🌐 Translate` → `EN` / `RU` | Translate the transcript into English or Russian |
+| `📝 Summarize` | A short summary written by the local model |
+
+The last two require a local LLM — see [Local LLM](#local-llm-translate--summarize).
+They are hidden entirely while `GPU_ACTIONS=False`.
 
 Callbacks arrive with `inline_message_id` (guest) or `chat_id` + `message_id`
 (private chat), so the handler resolves the target with one rule.
 
 `Transcribe as…` needs the original `file_id`, so it is stored alongside the
 transcript. This is why transcripts are kept for a while — see [Data policy](#data-policy).
+
+---
+
+## Local LLM (Translate / Summarize)
+
+Text generation runs on **CTranslate2**, the same engine Whisper already uses.
+No `torch`, no `transformers`: `ctranslate2.Generator` loads a CT2-converted model
+and `tokenizers` (already a faster-whisper dependency) does the tokenizing. The
+buildpack install therefore stays the same size, and `requirements.txt` does not
+change.
+
+Model: **Qwen2.5-7B-Instruct, int8 CTranslate2** — 7.6 GB on disk, ~8 GB of VRAM
+next to Whisper's ~2.3 GB. Loaded **lazily**, on the first button press, so the
+VRAM is not held while nobody uses it. Weights are downloaded once into
+`LLM_CACHE_DIR` (`data/llm`), which lives on the persistent volume.
+
+```powershell
+GPU_ACTIONS=True      # shows the buttons AND builds the model
+LLM_MODEL=jncraton/Qwen2.5-7B-Instruct-ct2-int8
+LLM_DEVICE=cuda
+LLM_COMPUTE_TYPE=int8
+```
+
+If the model cannot be loaded, the button answers "local model is not available"
+and the original transcript is put back — the message is never left half-edited.
+
+---
+
+## Free tier and quotas
+
+The bot is open to everyone, and every non-admin user gets a rolling 24-hour
+allowance:
+
+| Quota | Default |
+|---|---|
+| Transcriptions | 10 per 24 h |
+| Translate + Summarize | 3 per 24 h combined |
+
+When a quota runs out the bot says so and does nothing else. Failures do not
+count: only a successful transcription or a successful model answer is recorded.
+
+The window is rolling, not a calendar day — no timezone is involved, and a restart
+of the process cannot hand out a fresh allowance, because everything is counted in
+SQLite.
+
+Users listed in `ADMIN_USER_IDS` have **no quotas at all**.
 
 ---
 
@@ -135,7 +185,16 @@ All settings live in `.env`:
 | `LOG_LEVEL` | `INFO` | |
 | `MAX_MESSAGE_CHARS` | `4096` | Transcript is truncated to fit one message |
 | `TRANSCRIPT_TTL_HOURS` | `24` | How long transcript text is kept for buttons |
-| `GPU_ACTIONS` | `False` | Show Translate/Summarize buttons |
+| `GPU_ACTIONS` | `False` | Show Translate/Summarize buttons; also builds the local LLM |
+| `LLM_MODEL` | `jncraton/Qwen2.5-7B-Instruct-ct2-int8` | CTranslate2 model used for Translate/Summarize |
+| `LLM_DEVICE` | `cuda` | `cuda` on the GPU box, `cpu` elsewhere |
+| `LLM_COMPUTE_TYPE` | `int8` | Quantization of the generator |
+| `LLM_MAX_TOKENS` | `1024` | Answer length cap |
+| `LLM_TIMEOUT_SECONDS` | `60` | A generation that runs longer ends with an error |
+| `LLM_CACHE_DIR` | `data/llm` | Where model weights are downloaded (keep it on the volume) |
+| `DAILY_TRANSCRIBE_LIMIT` | `10` | Free tier: transcriptions per rolling 24 h |
+| `DAILY_LLM_LIMIT` | `3` | Free tier: translations + summaries per rolling 24 h |
+| `ADMIN_USER_IDS` | *(empty)* | Comma-separated user ids with no daily quotas |
 | `TG_API_IP_FALLBACK` | *(empty)* | Pin `api.telegram.org` to a specific IP |
 | `TG_API_PROXY` | *(empty)* | Reserved |
 
@@ -176,6 +235,8 @@ the `Transcribe as…` button to pin a language per message.
 - To purge everything: stop the bot and delete `data\voice2text.db`.
 
 Local-only by design: audio and text never leave the machine running the bot.
+Translate and Summarize run a downloaded model **on that same machine** — the
+transcript is not sent to any external API.
 
 ---
 
