@@ -17,11 +17,15 @@ Design rules, each one learned the hard way:
 * **Reports the outcome.** The script waits for the build, so ``journalctl``
   tells whether the push actually shipped instead of only saying "queued".
 * **No secrets on the command line.** The API token comes from a mode-600 file.
+* **Reads the commit over git, not the REST API.** At one run a minute the
+  anonymous GitHub API limit (60/hour) is hit exactly, and the watcher went
+  silent for the rest of the hour. ``git ls-remote`` has no such quota.
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import time
 import urllib.error
@@ -38,7 +42,7 @@ TOKEN_FILE = STATE_DIR / "token"
 COOLIFY_IP_FILE = STATE_DIR / "coolify-ip"
 DEFAULT_COOLIFY_URL = "http://172.18.0.2:8080"
 
-GITHUB_API = f"https://api.github.com/repos/{REPO}/commits/{BRANCH}"
+GIT_URL = f"https://github.com/{REPO}.git"
 TIMEOUT = 20
 MAX_ATTEMPTS = 3
 # A railpack build of this app takes about 55 s; give it a little more.
@@ -80,15 +84,25 @@ def api(path: str, *, data: dict | None = None):
 
 
 def remote_sha() -> str:
-    req = urllib.request.Request(
-        GITHUB_API,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "hearify-autodeploy",
-        },
+    """SHA of the branch tip, read over the git protocol.
+
+    Not the REST API: the timer runs once a minute, which is 60 calls an hour —
+    exactly GitHub's anonymous limit, so the watcher rate-limited itself into
+    silence after the first hour. ``git ls-remote`` is the same transport the
+    push used, needs no token and has no such quota.
+    """
+    proc = subprocess.run(
+        ["git", "ls-remote", GIT_URL, f"refs/heads/{BRANCH}"],
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
     )
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        return json.loads(resp.read().decode())["sha"]
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or f"git ls-remote exited {proc.returncode}")
+    line = proc.stdout.strip()
+    if not line:
+        raise RuntimeError(f"branch {BRANCH} not found on remote")
+    return line.split()[0]
 
 
 def read_state() -> dict:
