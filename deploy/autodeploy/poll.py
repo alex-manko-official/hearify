@@ -118,7 +118,7 @@ def already_building() -> bool:
     """Coolify's /deployments lists only the caller's team's active deployments."""
     try:
         _, body = api("/deployments")
-    except Exception as exc:  # noqa: BLE001 - a failed probe must not block a deploy
+    except Exception as exc:
         log(f"could not check running deployments ({exc}); assuming none")
         return False
     if not isinstance(body, list):
@@ -146,7 +146,7 @@ def wait_for(uuid: str) -> str:
         time.sleep(POLL_EVERY)
         try:
             _, dep = api(f"/deployments/{uuid}")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log(f"could not read deployment status ({exc})")
             continue
         last = str(dep.get("status", last))
@@ -158,7 +158,7 @@ def wait_for(uuid: str) -> str:
 def main() -> int:
     try:
         remote = remote_sha()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log(f"cannot read github: {exc}")
         return 1
 
@@ -170,10 +170,7 @@ def main() -> int:
     if same and status == OK:
         return 0  # already deployed
     if same and status == FAILED and attempts >= MAX_ATTEMPTS:
-        log(
-            f"{remote[:7]} failed {attempts} times; giving up. "
-            "Push a fix or deploy it by hand."
-        )
+        log(f"{remote[:7]} failed {attempts} times; giving up. Push a fix or deploy it by hand.")
         return 1
 
     if already_building():
