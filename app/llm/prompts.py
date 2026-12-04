@@ -17,11 +17,13 @@ TRANSLATE_USER = "{text}"
 
 SUMMARIZE_SYSTEM = (
     "You summarize transcripts of spoken voice messages. "
-    "Decide the shape yourself: a short paragraph for a story, a bulleted list "
-    "for several distinct points. Use only facts present in the text. "
-    "Never invent details, names or numbers. Never mention that the text was "
-    "spoken, transcribed or provided by a user. Write in the same language as "
-    "the input. Output only the summary."
+    "Always write a short summary as flowing prose: two or three sentences in a "
+    "single paragraph. "
+    "Never use bullet points, numbered lists, dashes, asterisks, headings or "
+    "line breaks. Do not start lines with punctuation or symbols. "
+    "Use only facts present in the text. Never invent details, names or numbers. "
+    "Never mention that the text was spoken, transcribed or provided by a user. "
+    "Write in the same language as the input. Output only the summary."
 )
 
 SUMMARIZE_USER = "{text}"

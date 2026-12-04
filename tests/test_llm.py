@@ -285,6 +285,34 @@ async def test_summarize_uses_summary_prompt(storage) -> None:
     system, _ = llm.calls[0]
     assert "summarize" in system.lower()
     assert "Summary" in bot.edits[-1].text
+    # The model answered with a numbered list; the handler must flatten it.
+    assert "1." not in bot.edits[-1].text
+    assert "первое второе" in bot.edits[-1].text
+
+
+async def test_translate_keeps_the_model_output_verbatim(storage) -> None:
+    """Prose flattening is a summarize rule; a translation is passed through."""
+    settings = make_settings(GPU_ACTIONS=True, ADMIN_USER_IDS="42")
+    limiter = RateLimiter(storage, settings)
+    llm = FakeLlm(answer="1. first line\n2. second line")
+    bot = FakeBot()
+
+    await _do_llm(
+        guest_cb("t:translate:en", bot=bot),
+        bot,
+        record(),
+        "inline-1",
+        storage,
+        settings,
+        llm,
+        limiter,
+        action=kb.ACTION_TRANSLATE,
+        arg="en",
+        inline_id="inline-1",
+        chat_id=None,
+        message_id=None,
+    )
+    assert "1. first line" in bot.edits[-1].text
 
 
 async def test_quota_exhausted_does_not_call_model(storage) -> None:

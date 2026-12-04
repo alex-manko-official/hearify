@@ -9,6 +9,7 @@ transcript is safe to send as-is.
 from __future__ import annotations
 
 import html
+import re
 
 MAX_MESSAGE_CHARS = 4096
 
@@ -55,3 +56,27 @@ def fit_escaped(escaped: str, limit: int = MAX_MESSAGE_CHARS) -> str:
     if lt > gt:
         head = head[:lt]
     return head.rstrip() + "…"
+
+
+# A leading list marker: "-", "*", "•", "1.", "2)", "—". Anchored to the start of
+# a stripped line so a hyphen inside a word or an en dash mid-sentence survives.
+_LIST_MARKER = re.compile(r"^(?:[-*•+—–]|\d{1,2}[.)])\s+")
+
+
+def as_prose(text: str) -> str:
+    """Coerce model output into one flowing paragraph.
+
+    The prompt already asks for prose, but a 7B model still reaches for a bulleted
+    list when the input has several points. Stripping the markers and joining the
+    lines keeps the answer readable in a single message instead of showing raw
+    ``- `` symbols that read as broken formatting.
+    """
+    paragraphs = []
+    for block in re.split(r"\n\s*\n", text.strip()):
+        lines = [_LIST_MARKER.sub("", line.strip()) for line in block.splitlines()]
+        joined = " ".join(part for part in (line.strip() for line in lines) if part)
+        if joined:
+            paragraphs.append(joined)
+    out = " ".join(paragraphs)
+    out = re.sub(r"[ \t]+", " ", out)
+    return out.strip()

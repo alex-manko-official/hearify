@@ -24,7 +24,7 @@ from app.llm import prompts
 from app.llm.engine import LlmTimeout, LlmUnavailable, TextGenerator
 from app.services import animation
 from app.services import keyboards as kb
-from app.services.formatting import escape, fit_escaped, plain, unescape
+from app.services.formatting import as_prose, escape, fit_escaped, plain, unescape
 from app.services.limits import RateLimiter
 from app.services.media import VoiceTarget, fmt_duration
 from app.services.transcribe import TranscriptionService
@@ -450,7 +450,10 @@ async def _do_llm(
         return
 
     await limiter.record_llm(user_id, action, ok=True)
-    body = plain(answer)
+    # Summaries must be prose. The prompt says so, but a 7B model can still answer
+    # with a list; flattening it keeps the message readable instead of showing raw
+    # "- " markers that Telegram renders as literal text.
+    body = plain(as_prose(answer) if action == kb.ACTION_SUMMARIZE else answer)
     # A 1024-token answer can exceed one Telegram message after escaping.
     text = fit_escaped(f"{header}\n\n{body}", config.max_message_chars)
     await _edit(
