@@ -44,6 +44,11 @@ DEFAULT_COOLIFY_URL = "http://172.18.0.2:8080"
 
 GIT_URL = f"https://github.com/{REPO}.git"
 TIMEOUT = 20
+# git pays for a TCP+TLS handshake and a ref advertisement, and this box reaches
+# GitHub through a flaky path: a 20 s budget timed out twice in one evening while
+# a hand-run ls-remote took 0.5 s. A missed tick costs a minute, so be patient.
+GIT_TIMEOUT = 45
+GIT_ATTEMPTS = 2
 MAX_ATTEMPTS = 3
 # A railpack build of this app takes about 55 s; give it a little more.
 BUILD_WAIT_SECONDS = 110
@@ -90,19 +95,34 @@ def remote_sha() -> str:
     exactly GitHub's anonymous limit, so the watcher rate-limited itself into
     silence after the first hour. ``git ls-remote`` is the same transport the
     push used, needs no token and has no such quota.
+
+    Retried once: a single TLS handshake to GitHub from this box does fail now
+    and then, and the next timer tick is a full minute away.
     """
-    proc = subprocess.run(
-        ["git", "ls-remote", GIT_URL, f"refs/heads/{BRANCH}"],
-        capture_output=True,
-        text=True,
-        timeout=TIMEOUT,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.strip() or f"git ls-remote exited {proc.returncode}")
-    line = proc.stdout.strip()
-    if not line:
-        raise RuntimeError(f"branch {BRANCH} not found on remote")
-    return line.split()[0]
+    last: Exception | None = None
+    for attempt in range(1, GIT_ATTEMPTS + 1):
+        try:
+            proc = subprocess.run(
+                ["git", "ls-remote", GIT_URL, f"refs/heads/{BRANCH}"],
+                capture_output=True,
+                text=True,
+                timeout=GIT_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            last = RuntimeError(f"git ls-remote timed out after {GIT_TIMEOUT}s")
+            log(f"ls-remote attempt {attempt}/{GIT_ATTEMPTS}: {last}")
+            continue
+        if proc.returncode != 0:
+            last = RuntimeError(proc.stderr.strip() or f"git ls-remote exited {proc.returncode}")
+            log(f"ls-remote attempt {attempt}/{GIT_ATTEMPTS}: {last}")
+            continue
+        line = proc.stdout.strip()
+        if not line:
+            raise RuntimeError(f"branch {BRANCH} not found on remote")
+        return line.split()[0]
+
+    assert last is not None
+    raise last
 
 
 def read_state() -> dict:

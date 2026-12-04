@@ -55,6 +55,11 @@ deployments. Three properties prevent that class of bug, and each has been verif
    and says so in the journal; a fix or a manual deploy is then required.
 3. **A running deployment blocks new ones.** No queue pile-up.
 
+`git ls-remote` gets its own budget: 45 s and one retry, both larger than the 20 s
+the Coolify calls use. A hand-run `ls-remote` takes 0.5 s, but from the systemd unit
+it timed out twice in one evening — a flaky TLS handshake to GitHub costs a whole
+minute if the tick is thrown away.
+
 The script also waits for the build result, so `journalctl` reports whether a push
 actually shipped instead of only "queued".
 
