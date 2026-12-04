@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import sys
 from pathlib import Path
 
@@ -59,25 +58,6 @@ def setup_logging() -> None:
     logging.getLogger("faster_whisper").setLevel(logging.WARNING)
 
 
-async def heartbeat_loop(stop: asyncio.Event) -> None:
-    """Touch data/heartbeat каждые 30 с — признак живого поллинга.
-
-    Слушает ли бот порт? Нет, поэтому healthcheck в Docker проверяет mtime
-    этого файла. Зависший polling перестаёт его обновлять.
-    """
-    path = ROOT / "data" / "heartbeat"
-    while not stop.is_set():
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
-        except OSError:
-            log.warning("heartbeat: не смог обновить %s", path, exc_info=True)
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=30)
-        except TimeoutError:
-            continue
-
-
 async def on_error(event: ErrorEvent) -> None:
     log.exception("unhandled error in update %s", event.update.update_id)
 
@@ -103,11 +83,6 @@ async def trace_updates(event: Update) -> None:
 async def main() -> None:
     (ROOT / "data").mkdir(exist_ok=True)
     setup_logging()
-
-    # Start before anything slow: the cold start downloads the model (minutes),
-    # and the healthcheck's start-period must cover that with a live heartbeat.
-    hb_stop = asyncio.Event()
-    hb_task = asyncio.create_task(heartbeat_loop(hb_stop))
 
     storage = Storage(settings.db_path, ttl_hours=settings.transcript_ttl_hours)
     await storage.open()
@@ -164,44 +139,13 @@ async def main() -> None:
     try:
         await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES)
     finally:
-        hb_stop.set()
-        with contextlib.suppress(asyncio.CancelledError):
-            await hb_task
         await bot.session.close()
         await storage.close()
         log.info("stopped")
 
 
-def _exit_after_fatal(exc_type, exc, tb) -> None:
-    """Fatal error must actually end the process.
-
-    Once a WhisperModel is loaded, ctranslate2 keeps non-daemon threads alive and
-    the interpreter never leaves `asyncio.run()` — it sleeps forever with exit
-    code unset. In a container that is the worst case: the process looks alive
-    while the bot is dead, so `restart: unless-stopped` never fires.
-    """
-    if issubclass(exc_type, (SystemExit, KeyboardInterrupt)):
-        return
-    log.critical("fatal: exiting with code 1", exc_info=(exc_type, exc, tb))
-    logging.shutdown()
-    os._exit(1)
-
-
 if __name__ == "__main__":
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    # asyncio.run() does not exit while ctranslate2 threads are alive, so the
-    # exit code must be set by hand (see _exit_after_fatal).
-    code = 1
-    try:
+    with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(main())
-    except KeyboardInterrupt:
-        code = 130
-    except Exception:
-        log.critical("fatal: exiting with code 1", exc_info=True)
-    else:
-        code = 0
-    logging.shutdown()
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os._exit(code)
