@@ -356,9 +356,24 @@ Settings that must not be changed:
 | Health check | disabled |
 | `LD_LIBRARY_PATH` | the cublas/cudnn dirs inside the venv |
 
-The health check is off on purpose: ctranslate2 keeps non-daemon threads, so a fatal
-ASR error can leave the process alive with no exit code. A health check would kill a
-container that is still serving nothing, or flap on a healthy one.
+The health check stays off: a bot that is up but cannot reach Telegram is not a
+condition a health check can distinguish cheaply, and flapping on a healthy
+instance is worse than the failure it would catch. The real problem was that a
+fatal error left a *live* process behind, and that is fixed in code rather than
+by polling:
+
+- **Startup survives dropped connections.** `_connect()` retries the `getMe` +
+  `deleteWebhook` handshake with exponential backoff (2 s → 60 s). The box
+  reaches Telegram only through a pinned datacenter IP and individual
+  connections do get reset. Auth errors are not retried.
+- **A fatal error actually exits.** ctranslate2 leaves ~20 native threads that
+  CPython waits on forever, so an unhandled exception used to print a traceback
+  and then sit at 0% CPU while Docker reported `Up`. `os._exit` after the loop
+  unwinds makes the container stop, so `unless-stopped` restarts it in seconds.
+
+Both are covered by tests. Verified by running the pre-fix image against the
+same fatal error: it stayed `running=true` with 20 threads at 0.07% CPU; the
+fixed image exits with code 1.
 
 ### Auto-deploy
 
@@ -382,7 +397,7 @@ retry rules and the recovery steps.
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-106 tests, no network and no model download: ASR is replaced by `FakeEngine`,
+112 tests, no network and no model download: ASR is replaced by `FakeEngine`,
 Telegram calls are captured by a fake `Bot`, and the LLM is a stub.
 
 ```
@@ -391,9 +406,10 @@ tests/test_formatting.py    HTML escaping, entity-safe truncation
 tests/test_limits.py        burst and daily quotas, admin bypass
 tests/test_guest_flow.py    handler logic: no voice, too long, quotas
 tests/test_transcripts.py   storage, TTL, schema migration
-tests/test_callbacks.py     callback routing, keyboards, re-run
+tests/test_callbacks.py     callback routing, keyboards, re-run, Back
 tests/test_llm.py           prompt assembly, ChatML, timeouts
 tests/test_animation.py     progress frames, the stop() race
+tests/test_startup.py       handshake retries, exit after a fatal error
 ```
 
 Lint and format:
