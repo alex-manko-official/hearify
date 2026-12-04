@@ -25,7 +25,6 @@ class Settings(BaseSettings):
     asr_device: str = Field("cpu", alias="ASR_DEVICE")
     asr_compute_type: str = Field("int8", alias="ASR_COMPUTE_TYPE")
     asr_language: str = Field("", alias="ASR_LANGUAGE")
-    asr_workers: int = Field(1, alias="ASR_WORKERS")
     asr_beam_size: int = Field(1, alias="ASR_BEAM_SIZE")
     models_dir: Path = Field(ROOT / "models", alias="MODELS_DIR")
 

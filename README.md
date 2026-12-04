@@ -32,11 +32,11 @@ Every transcript arrives with an inline keyboard. A button edits **the same mess
 
 | Button | What it does |
 |---|---|
-| `⏱ Timestamps` / `📄 Plain text` | Toggle between paragraphs and `[00:12] text` blocks |
+| `⏱ Timestamps` / `📄 Plain text` | Toggle between paragraphs and `[0:12] text` blocks |
 | `🔁 Transcribe as…` → `RU` / `EN` / `Auto` | Re-run ASR on the original audio with a fixed language, or back to auto-detect |
 | `🗑 Delete` | Clear the transcript (guest) or delete the message (private chat) |
 | `🌐 Translate` → `EN` / `RU` | Translate into English or Russian with the local model |
-| `📝 Summarize` | A short summary written by the local model |
+| `📝 Summarize` | A short summary written by the local model, always as flowing prose — never a bullet list |
 
 The last two are hidden entirely while `GPU_ACTIONS=False`. They need the local LLM — see [Local LLM](#local-llm-translate--summarize).
 
@@ -162,10 +162,12 @@ and `tokenizers` (already a faster-whisper dependency) does the tokenizing. The
 buildpack install therefore stays the same size, and `requirements.txt` does not
 change.
 
-Model: **Qwen2.5-7B-Instruct, int8 CTranslate2** — 7.6 GB on disk, ~8 GB of VRAM
-next to Whisper's ~2.3 GB. Loaded **lazily**, on the first button press, so the
-VRAM is not held while nobody uses it. Weights are downloaded once into
-`LLM_CACHE_DIR` (`data/llm`), which lives on the persistent volume.
+Model: **Qwen2.5-7B-Instruct, int8 CTranslate2** — 7.6 GB on disk. Measured on the
+RTX 5090: Whisper sits at ~2.2 GB and the model takes it to ~11.8 GB, so plan for
+about **9.5 GB of free VRAM** while a translation or summary runs. Loaded
+**lazily**, on the first button press, so that VRAM is not held while nobody uses it
+— the first call pays ~6 s for the load, later ones do not. Weights are downloaded
+once into `LLM_CACHE_DIR` (`data/llm`), which lives on the persistent volume.
 
 ```powershell
 GPU_ACTIONS=True      # shows the buttons AND builds the model
@@ -198,14 +200,15 @@ The window is rolling, not a calendar day — no timezone is involved, and a res
 of the process cannot hand out a fresh allowance, because everything is counted in
 SQLite.
 
-Users listed in `ADMIN_USER_IDS` have **no quotas at all**.
+Users listed in `ADMIN_USER_IDS` never hit the LLM limit.
 
 ---
 
 ## Requirements
 
 - Python 3.11+
-- ~500 MB disk for the `small` model (`large-v3-turbo` adds ~1.6 GB)
+- ~500 MB disk for the `small` model (on the GPU box `large-v3-turbo` is ~1.6 GB);
+  the local LLM adds ~7.6 GB, kept on the volume
 - No external `ffmpeg`: PyAV ships FFmpeg libraries inside the wheel
 
 > **PyAV pin matters.** `faster-whisper 1.2.1` calls `av.open(..., metadata_errors=...)`,
@@ -226,7 +229,8 @@ Copy-Item .env.example .env
 .\.venv\Scripts\python.exe app\main.py
 ```
 
-First start downloads the model and warms it up (~20–30 s), then polls.
+First start downloads the model and warms it up (a few seconds once the weights are
+cached), then polls.
 
 ### BotFather
 
@@ -253,11 +257,11 @@ All settings live in `.env`:
 | `ASR_COMPUTE_TYPE` | `int8` | `int8` on CPU, `float16` on CUDA |
 | `ASR_LANGUAGE` | *(empty)* | Empty = auto-detect. `ru` skips detection |
 | `ASR_BEAM_SIZE` | `1` | 1 is fastest, 5 is slightly more accurate |
-| `ASR_WORKERS` | `1` | Model instances |
+| `MODELS_DIR` | `models` | Where faster-whisper downloads weights |
 | `MAX_VOICE_SECONDS` | `600` | Longer audio is refused before download |
 | `RATE_PER_USER_MINUTE` | `3` | Per-user sliding window |
 | `RATE_PER_USER_HOUR` | `20` | Per-user sliding window |
-| `RATE_GLOBAL_CONCURRENCY` | `2` | Parallel transcriptions |
+| `RATE_GLOBAL_CONCURRENCY` | `2` | Jobs allowed in flight; the engine still runs them one at a time |
 | `ALLOWED_USER_IDS` | *(empty)* | Empty = everyone. Comma-separated = whitelist |
 | `DB_PATH` | `data/voice2text.db` | SQLite with metrics and transcripts |
 | `LOG_LEVEL` | `INFO` | |
@@ -399,17 +403,17 @@ retry rules and the recovery steps.
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-112 tests, no network and no model download: ASR is replaced by `FakeEngine`,
+120 tests, no network and no model download: ASR is replaced by `FakeEngine`,
 Telegram calls are captured by a fake `Bot`, and the LLM is a stub.
 
 ```
 tests/test_text.py          segment → paragraph assembly, truncation
 tests/test_formatting.py    HTML escaping, entity-safe truncation
-tests/test_limits.py        burst limits, the LLM quota, admin bypass
-tests/test_guest_flow.py    handler logic: no voice, too long, whitelist
+tests/test_limits.py        burst limits, failed requests not counted
+tests/test_guest_flow.py    handler logic: no voice, too long, whitelist, no daily cap
 tests/test_transcripts.py   storage, TTL, schema migration
 tests/test_callbacks.py     callback routing, keyboards, re-run, Back
-tests/test_llm.py           prompt assembly, ChatML, timeouts
+tests/test_llm.py           prompt assembly, quotas, prose summaries, timeouts
 tests/test_animation.py     progress frames, the stop() race
 tests/test_startup.py       handshake retries, exit after a fatal error
 ```
@@ -448,12 +452,12 @@ Measured on a laptop (Ryzen 7 7730U, no CUDA, `small`/`int8`):
    ASR_MODEL=large-v3-turbo
    ASR_DEVICE=cuda
    ASR_COMPUTE_TYPE=float16
-   ASR_WORKERS=4
    RATE_GLOBAL_CONCURRENCY=4
    ```
-4. Model name: `deepdml/faster-whisper-large-v3-turbo-ct2` (or `large-v3-turbo`, which
-   faster-whisper resolves itself).
-5. Verify: `scripts\bench_asr.py` should show RTF ≈ 0.02–0.05.
+4. Model name: just `large-v3-turbo` — faster-whisper resolves it to
+   `mobiuslabsgmbh/faster-whisper-large-v3-turbo` itself.
+5. Verify: `scripts\bench_asr.py` should show RTF ≈ 0.02–0.05 (measured median on
+   this box: 0.035).
 
 The model warms up at startup with a 1 s silence clip, so the first real request
 does not pay the kernel-compilation cost.

@@ -11,7 +11,7 @@ That something is a systemd timer running `poll.py` every minute.
 git push main
       │
       ▼
-GitHub API  ──►  poll.py (systemd timer, 60 s)
+git ls-remote  ──►  poll.py (systemd timer, 60 s)
       │                    │ compares main against /opt/hearify-autodeploy/state.json
       ▼                    ▼
                   Coolify API /api/v1/deploy
@@ -19,6 +19,10 @@ GitHub API  ──►  poll.py (systemd timer, 60 s)
                            ▼
                   railpack build → new container
 ```
+
+The commit is read with `git ls-remote`, not the REST API: at one call a minute the
+anonymous GitHub API limit (60/hour) is hit exactly, and an earlier version went
+silent for the rest of the hour with `403: rate limit exceeded`.
 
 Typical latency is under a minute. This is a deliberate trade: no inbound port is
 opened, and the Coolify panel stays unreachable from the internet.
@@ -32,6 +36,9 @@ opened, and the Coolify panel stays unreachable from the internet.
 | `/opt/hearify-autodeploy/coolify-ip` | Container IP, since host port 8000 serves the bot's proxy |
 | `/opt/hearify-autodeploy/state.json` | `{sha, attempts, status}` of the last deployed commit |
 | `/etc/systemd/system/hearify-autodeploy.{service,timer}` | The schedule |
+
+The box needs `python3` and `git` on `PATH`: the watcher shells out to
+`git ls-remote`.
 
 WSL keeps itself alive through the existing `PaasWslKeepalive` Windows task, and
 `/etc/wsl.conf` sets `systemd=true`, so the timer survives reboots.
@@ -85,8 +92,10 @@ docker inspect coolify --format '{{range .NetworkSettings.Networks}}{{.IPAddress
 ```
 
 If the API token is revoked, insert a new row into `personal_access_tokens`
-(`name = 'autodeploy-poller'`, `team_id = '0'`, abilities `["*"]`) and write
-`<id>|<plaintext>` into the `token` file.
+(`tokenable_type = 'App\Models\User'`, `name = 'autodeploy-poller'`, `team_id = '0'`,
+abilities `["*"]`) and write `<id>|<plaintext>` into the `token` file. The
+`tokenable_type` matters: Coolify looks the token up through that relation, so a row
+with a different type authenticates as nobody.
 
 ## Install from scratch
 

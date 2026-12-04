@@ -38,7 +38,7 @@ def vram_mb() -> float:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("audio", nargs="?", default=str(ROOT / "tests" / "fixtures" / "sample_ru.oga"))
+    ap.add_argument("audio", nargs="?", default=str(ROOT / "tests" / "fixtures" / "sample_ru.mp3"))
     ap.add_argument("--model", default="small")
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--compute-type", default="int8")
