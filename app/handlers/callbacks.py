@@ -292,12 +292,33 @@ async def _do_rerun(
         suffix=rec.suffix or ".oga",
     )
 
-    result = await service.run(
-        target,
-        user_id=rec.user_id,
-        chat_id=rec.chat_id,
-        language=language,
+    async def edit_live(text: str) -> None:
+        await _edit(
+            bot,
+            inline_message_id=inline_id,
+            chat_id=chat_id,
+            message_id=message_id,
+            text=text,
+            markup=None,
+        )
+
+    live = animation.LiveText(
+        edit_live if config.live_text else None,
+        limit=config.max_message_chars,
+        interval=config.stream_interval,
+        start_text=texts_actions.RERUN_BUSY,
     )
+    await live.start()
+    try:
+        result = await service.run(
+            target,
+            user_id=rec.user_id,
+            chat_id=rec.chat_id,
+            language=language,
+            on_partial=live.push,
+        )
+    finally:
+        await live.stop()
 
     if not result.ok:
         log.warning("rerun failed key=%s: %s", key, result.detail)
@@ -363,18 +384,7 @@ async def _do_llm(
         if action == kb.ACTION_TRANSLATE
         else texts_actions.SUMMARIZE_BUSY
     )
-    icon = "🌐" if action == kb.ACTION_TRANSLATE else "📝"
     await cb.answer(busy)
-
-    frames = animation.llm_frames(icon, busy) if config.edited_progress else ()
-    await _edit(
-        bot,
-        inline_message_id=inline_id,
-        chat_id=chat_id,
-        message_id=message_id,
-        text=animation.initial(frames) if frames else busy,
-        markup=None,
-    )
 
     async def edit(text: str) -> None:
         await _edit(
@@ -386,56 +396,87 @@ async def _do_llm(
             markup=None,
         )
 
-    reporter = animation.ProgressReporter(
-        edit if frames else None,
-        frames,
-        interval=config.animation_interval,
+    live = animation.LiveText(
+        edit if config.live_text else None,
+        limit=config.max_message_chars,
+        interval=config.stream_interval,
+        start_text=busy,
+    )
+    await _edit(
+        bot,
+        inline_message_id=inline_id,
+        chat_id=chat_id,
+        message_id=message_id,
+        text=busy,
+        markup=None,
     )
 
     source = unescape(rec.text_html)  # model must see real characters, not entities
-    try:
-        if action == kb.ACTION_TRANSLATE:
-            system, user = prompts.translate_prompt(source)
-            lang_code = arg or "en"
-            if lang_code == "ru":
-                system = system.replace("into English", "into Russian")
-            header = texts_actions.TRANSLATE_RESULT_HEADER.format(
-                lang="Russian" if lang_code == "ru" else "English"
-            )
-        else:
-            system, user = prompts.summarize_prompt(source)
-            header = texts_actions.SUMMARIZE_HEADER
+    if action == kb.ACTION_TRANSLATE:
+        system, user = prompts.translate_prompt(source)
+        lang_code = arg or "en"
+        if lang_code == "ru":
+            system = system.replace("into English", "into Russian")
+        header = texts_actions.TRANSLATE_RESULT_HEADER.format(
+            lang="Russian" if lang_code == "ru" else "English"
+        )
+    else:
+        system, user = prompts.summarize_prompt(source)
+        header = texts_actions.SUMMARIZE_HEADER
 
-        await reporter.start()
-        try:
-            # In a private chat the "typing…" hint is visible next to the avatar,
-            # which reads better than a static bar alone. Costs no extra message.
-            if chat_id is not None:
-                async with animation.Typing(bot, chat_id):
-                    answer = await asyncio.wait_for(
-                        llm.generate(system, user),
-                        timeout=config.llm_timeout_seconds,
-                    )
-            else:
+    async def push(answer_so_far: str) -> None:
+        """Redraw the growing answer under the header that will stay there."""
+        body = plain(as_prose(answer_so_far) if action == kb.ACTION_SUMMARIZE else answer_so_far)
+        if not body:
+            return
+        await live.push_text(f"{header}\n\n{body}{animation.GROWING}")
+
+    # The live text must be stopped *before* the error path restores the
+    # original transcript, otherwise a parked push would overwrite it. So the
+    # failure is captured and handled after `stop()`, never inside the except.
+    failure: Exception | None = None
+    answer = ""
+    await live.start()
+    try:
+        # In a private chat the "typing…" hint is visible next to the avatar,
+        # which reads better than a single static message. Costs nothing extra.
+        if chat_id is not None:
+            async with animation.Typing(bot, chat_id):
                 answer = await asyncio.wait_for(
-                    llm.generate(system, user),
+                    llm.generate(
+                        system,
+                        user,
+                        on_token=push if config.live_text else None,
+                    ),
                     timeout=config.llm_timeout_seconds,
                 )
-        finally:
-            await reporter.stop()
-    except LlmUnavailable:
+        else:
+            answer = await asyncio.wait_for(
+                llm.generate(
+                    system,
+                    user,
+                    on_token=push if config.live_text else None,
+                ),
+                timeout=config.llm_timeout_seconds,
+            )
+    except Exception as exc:
+        failure = exc
+    finally:
+        await live.stop()
+
+    if isinstance(failure, LlmUnavailable):
         await limiter.record_llm(user_id, action, ok=False)
         await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
         await cb.answer(texts_actions.LLM_UNAVAILABLE[:200], show_alert=True)
         return
-    except (TimeoutError, LlmTimeout):
+    if isinstance(failure, (TimeoutError, LlmTimeout)):
         log.warning("llm timeout action=%s key=%s", action, key)
         await limiter.record_llm(user_id, action, ok=False)
         await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
         await cb.answer(texts_actions.LLM_FAILED[:200], show_alert=True)
         return
-    except Exception:
-        log.exception("llm failed action=%s key=%s", action, key)
+    if failure is not None:
+        log.error("llm failed action=%s key=%s", action, key, exc_info=failure)
         await limiter.record_llm(user_id, action, ok=False)
         await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
         await cb.answer(texts_actions.LLM_FAILED[:200], show_alert=True)

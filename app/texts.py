@@ -32,13 +32,6 @@ BUSY = "🎤 Transcribing…"
 BUSY_TITLE = "Transcribing…"
 RESULT_TITLE = "Transcript"
 
-# Stage labels for the animated progress bar. Shown in the placeholder while the
-# work runs; the last frame lingers until the real text replaces the message.
-STAGE_DOWNLOAD = "Downloading audio"
-STAGE_LISTEN = "Listening"
-STAGE_WRITE = "Writing it down"
-STAGE_DONE = "Almost there"
-
 # --- errors and limits ---
 NO_VOICE = "🎤 No voice message found. Reply to a voice message and mention @{username}."
 NO_SPEECH = "🎤 No speech detected in that voice message."

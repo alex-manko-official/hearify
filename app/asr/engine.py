@@ -8,13 +8,18 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 log = logging.getLogger(__name__)
+
+# Called with the segments decoded so far, from the event loop.
+PartialFn = Callable[[list["Segment"]], Awaitable[None]]
 
 
 @dataclass(slots=True)
@@ -36,7 +41,12 @@ class Transcript:
 
 class Transcriber(Protocol):
     async def transcribe(
-        self, audio_path: Path, duration: float, language: str | None = None
+        self,
+        audio_path: Path,
+        duration: float,
+        language: str | None = None,
+        *,
+        on_partial: PartialFn | None = None,
     ) -> Transcript: ...
 
     @property
@@ -99,13 +109,26 @@ class WhisperEngine:
             log.info("прогрев модели: %.1f с", time.monotonic() - t0)
 
     async def transcribe(
-        self, audio_path: Path, duration: float, language: str | None = None
+        self,
+        audio_path: Path,
+        duration: float,
+        language: str | None = None,
+        *,
+        on_partial: PartialFn | None = None,
     ) -> Transcript:
+        loop = asyncio.get_running_loop() if on_partial is not None else None
         async with self._lock:
-            return await asyncio.to_thread(self._transcribe_sync, audio_path, duration, language)
+            return await asyncio.to_thread(
+                self._transcribe_sync, audio_path, duration, language, on_partial, loop
+            )
 
     def _transcribe_sync(
-        self, audio_path: Path, duration: float, language: str | None = None
+        self,
+        audio_path: Path,
+        duration: float,
+        language: str | None = None,
+        on_partial: PartialFn | None = None,
+        loop: asyncio.AbstractEventLoop | None = None,
     ) -> Transcript:
         from app.config import settings
 
@@ -126,9 +149,19 @@ class WhisperEngine:
             vad_parameters={"min_silence_duration_ms": 500},
             condition_on_previous_text=False,
         )
-        segments = [
-            Segment(start=s.start, end=s.end, text=s.text) for s in segments_iter if s.text.strip()
-        ]
+        segments: list[Segment] = []
+        for s in segments_iter:
+            if not s.text.strip():
+                continue
+            segments.append(Segment(start=s.start, end=s.end, text=s.text))
+            # faster-whisper decodes lazily: this loop only advances when the
+            # generator is pulled, so each segment really is fresh output. Hand
+            # it to the loop for a live edit without blocking the decoder.
+            if on_partial is not None and loop is not None:
+                future = asyncio.run_coroutine_threadsafe(on_partial(list(segments)), loop)
+                # Never wait long: a stuck edit must not stall recognition.
+                with contextlib.suppress(Exception):
+                    future.result(timeout=5)
         text = " ".join(s.text.strip() for s in segments)
         return Transcript(
             text=text,
@@ -143,9 +176,13 @@ class WhisperEngine:
 class FakeEngine:
     """Заглушка для тестов: эхо-расшифровка заданной длительности."""
 
-    def __init__(self, text: str = "тестовая расшифровка", delay: float = 0.0) -> None:
+    def __init__(
+        self, text: str = "тестовая расшифровка", delay: float = 0.0, partials: int = 0
+    ) -> None:
         self._text = text
         self._delay = delay
+        self._partials = partials
+        self.partial_calls = 0
 
     @property
     def model_name(self) -> str:
@@ -155,9 +192,25 @@ class FakeEngine:
         return None
 
     async def transcribe(
-        self, audio_path: Path, duration: float, language: str | None = None
+        self,
+        audio_path: Path,
+        duration: float,
+        language: str | None = None,
+        *,
+        on_partial: PartialFn | None = None,
     ) -> Transcript:
-        if self._delay:
+        segments = [Segment(start=0.0, end=duration, text=self._text)]
+        # Emit growing prefixes the way the real decoder does, so handler tests
+        # exercise the live-text path instead of only the final write.
+        if on_partial is not None and self._partials > 0:
+            words = self._text.split()
+            for step in range(1, self._partials + 1):
+                cut = max(1, len(words) * step // self._partials)
+                await on_partial([Segment(start=0.0, end=duration, text=" ".join(words[:cut]))])
+                self.partial_calls += 1
+                if self._delay:
+                    await asyncio.sleep(self._delay / self._partials)
+        elif self._delay:
             await asyncio.sleep(self._delay)
         return Transcript(
             text=self._text,
@@ -165,7 +218,7 @@ class FakeEngine:
             language_probability=0.99,
             duration=duration,
             asr_ms=int(self._delay * 1000),
-            segments=[Segment(start=0.0, end=duration, text=self._text)],
+            segments=segments,
         )
 
 

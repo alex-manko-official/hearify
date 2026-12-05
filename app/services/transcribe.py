@@ -11,7 +11,7 @@ from aiogram import Bot
 
 from app import texts
 from app.asr.audio import AudioTooLongError, download_voice, probe_duration
-from app.asr.engine import Transcriber
+from app.asr.engine import PartialFn, Transcriber
 from app.config import Settings
 from app.services.formatting import fit_escaped, plain
 from app.services.limits import RateLimiter
@@ -55,6 +55,7 @@ class TranscriptionService:
         user_id: int,
         chat_id: int | None,
         language: str | None = None,
+        on_partial: PartialFn | None = None,
     ) -> Result:
         limit = self._settings.max_voice_seconds
         if target.duration and target.duration > limit:
@@ -97,7 +98,9 @@ class TranscriptionService:
                 )
 
             async with self._limiter.slot():
-                transcript = await self._engine.transcribe(path, duration, language)
+                transcript = await self._engine.transcribe(
+                    path, duration, language, on_partial=on_partial
+                )
 
             text = segments_to_text(transcript.segments, self._settings.max_message_chars)
             # Экранрованные сущности (&lt; &amp;) длиннее исходных символов,

@@ -92,9 +92,9 @@ def build_router() -> Router:
             return
 
         # Two-phase reply: a placeholder right away so the chat shows the bot
-        # picked the voice message up, then the text replaces it via inline_message_id.
-        frames = animation.transcription_frames() if config.edited_progress else ()
-        placeholder_text = animation.initial(frames) if frames else texts.BUSY
+        # picked the voice message up, then the text fills in as it decodes and
+        # is replaced by the final version with the keyboard.
+        placeholder_text = texts.BUSY
         placeholder = article(
             placeholder_text,
             title=texts.BUSY_TITLE,
@@ -108,21 +108,22 @@ def build_router() -> Router:
 
         inline_id = sent.inline_message_id if sent is not None else None
         edit = None
-        if frames and inline_id:
+        if config.live_text and inline_id:
 
             async def edit(text: str) -> None:
                 await bot.edit_message_text(inline_message_id=inline_id, text=text)
 
-        reporter = animation.ProgressReporter(
+        live = animation.LiveText(
             edit,
-            frames,
-            interval=config.animation_interval,
+            limit=config.max_message_chars,
+            interval=config.stream_interval,
+            start_text=placeholder_text,
         )
-        await reporter.start()
+        await live.start()
         try:
-            result = await run(early, service=service)
+            result = await run(early, service=service, on_partial=live.push)
         finally:
-            await reporter.stop()
+            await live.stop()
 
         keyboard = (
             main_keyboard(timestamps_visible=False, gpu_actions=config.gpu_actions)
@@ -226,22 +227,16 @@ def build_router() -> Router:
                 await status.edit_text(early.text)
                 return
 
-            frames = animation.transcription_frames() if config.edited_progress else ()
-
-            async def edit(text: str) -> None:
-                await status.edit_text(text)
-
-            reporter = animation.ProgressReporter(
-                edit if frames else None,
-                frames,
-                interval=config.animation_interval,
+            live = animation.LiveText(
+                status.edit_text if config.live_text else None,
+                limit=config.max_message_chars,
+                interval=config.stream_interval,
             )
-            await reporter.start()
+            await live.start()
             try:
-                result = await run(early, service=service)
+                result = await run(early, service=service, on_partial=live.push)
             finally:
-                await reporter.stop()
-
+                await live.stop()
             keyboard = (
                 main_keyboard(timestamps_visible=False, gpu_actions=config.gpu_actions)
                 if not result.is_error

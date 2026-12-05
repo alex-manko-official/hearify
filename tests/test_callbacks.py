@@ -117,12 +117,21 @@ class FakeService:
         self._text = text
         self._ok = ok
 
-    async def run(self, target, *, user_id, chat_id, language=None):
-        self.calls.append({"file_id": target.file_id, "language": language, "user_id": user_id})
+    async def run(self, target, *, user_id, chat_id, language=None, on_partial=None):
+        self.calls.append(
+            {
+                "file_id": target.file_id,
+                "language": language,
+                "user_id": user_id,
+                "on_partial": on_partial,
+            }
+        )
         from app.services.transcribe import Result
 
         if not self._ok:
             return Result(ok=False, text="", detail="boom")
+        if on_partial is not None:
+            await on_partial([Segment(start=0, end=1, text=self._text)])
         return Result(
             ok=True,
             text=self._text,

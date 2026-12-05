@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from aiogram import Bot
 
 from app import texts
+from app.asr.engine import PartialFn
 from app.config import Settings
 from app.services.limits import RateLimiter
 from app.services.media import VoiceTarget, fmt_duration, pick_voice
@@ -106,12 +107,14 @@ async def run(
     *,
     service: TranscriptionService,
     language: str | None = None,
+    on_partial: PartialFn | None = None,
 ) -> RunResult:
     result = await service.run(
         prepared.target,
         user_id=prepared.user_id,
         chat_id=prepared.chat_id,
         language=language,
+        on_partial=on_partial,
     )
     if result.ok:
         # Transcript is arbitrary speech: already escaped by the service.

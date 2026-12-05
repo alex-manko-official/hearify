@@ -41,11 +41,11 @@ class Settings(BaseSettings):
     transcript_ttl_hours: int = Field(24, alias="TRANSCRIPT_TTL_HOURS")
     gpu_actions: bool = Field(False, alias="GPU_ACTIONS")
 
-    # --- animated progress (progress bar, typing indicator) ---
-    animations: bool = Field(True, alias="ANIMATIONS")
-    # Telegram tolerates roughly one edit per second per chat; 1.2 s gives room
-    # for the first immediate frame plus paced ones without hitting flood limits.
-    animation_interval: float = Field(1.2, alias="ANIMATION_INTERVAL_SECONDS")
+    # --- live transcript: the message fills in while ASR decodes ---
+    # Telegram allows roughly one edit per second per chat, so the text is
+    # pushed in chunks rather than per segment.
+    streaming: bool = Field(True, alias="STREAMING")
+    stream_interval: float = Field(1.0, alias="STREAM_INTERVAL_SECONDS")
 
     # --- local LLM (Translate / Summarize) ---
     llm_model: str = Field("jncraton/Qwen2.5-7B-Instruct-ct2-int8", alias="LLM_MODEL")
@@ -96,9 +96,9 @@ class Settings(BaseSettings):
         return user_id is not None and user_id in self.admins
 
     @property
-    def edited_progress(self) -> bool:
-        """Whether the progress bar may be animated at all."""
-        return self.animations and self.animation_interval > 0
+    def live_text(self) -> bool:
+        """Whether the message may be edited while ASR is still decoding."""
+        return self.streaming and self.stream_interval > 0
 
 
 settings = Settings()  # type: ignore[call-arg]

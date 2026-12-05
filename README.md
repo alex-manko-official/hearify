@@ -44,10 +44,11 @@ The last two are hidden entirely while `GPU_ACTIONS=False`. They need the local 
 
 | | |
 |---|---|
-| **Progress bar** | The placeholder message animates through `Downloading → Listening → Writing → Almost there` with a percentage and elapsed seconds |
+| **Live transcript** | The placeholder fills in with the real text as Whisper decodes it; a `▍` cursor marks the growing end |
+| **Live AI answer** | Translate/Summarize stream the model's answer into the same message under the result header |
 | **`typing…`** | Private chats only; guest mode cannot use it because the bot is not a member |
 
-All of it is cosmetic and switches off with `ANIMATIONS=False`. Details in [Animation](#animation).
+The text is throttled to one edit per second and switches off with `STREAMING=False`. Details in [Live transcript](#live-transcript).
 
 ### Commands and limits
 
@@ -102,35 +103,49 @@ If the edit fails, the bot falls back to sending the transcript as a second answ
 There is no typing indicator in guest mode: the bot is not a chat member, so
 `sendChatAction` fails with `PEER_ID_INVALID`. The placeholder is the only option.
 
-### Animation
+### Live transcript
 
-Telegram bots have no native progress bar, so the only animation available is
-editing one message repeatedly. Two things animate, both cosmetic and both
-disableable with `ANIMATIONS=False`:
+Telegram bots cannot show a native progress bar, and an invented one lies: it
+would guess at a stage the engine never reports. Instead the message being
+transcribed is filled in with **real text as the engine decodes it**, with a
+`▍` cursor after the last word. A 90 s clip on the GPU box produces its first
+segment at ~2.4 s and then one every ~1.5 s, so the message visibly grows while
+the work happens.
 
-| What | Where | Notes |
-|---|---|---|
-| Progress bar with stage labels | The placeholder message | Flows through `Downloading → Listening → Writing → Almost there` |
-| `typing…` indicator | Private chat only | Guest mode cannot use it — see above |
+Translate and Summarize do the same with the model's answer: the result header
+is shown immediately and the answer grows under it, token by token.
 
-The bar is an edit loop, and that imposes two hard rules, both covered by tests:
+Both are one message edit loop, and that imposes four hard rules, all covered
+by tests:
 
-1. **Edits are spaced ~1.2 s apart, but the first one is immediate.** Telegram
+1. **Pushes never block the decoder.** `push()` only stores the newest text and
+   wakes a worker; the ASR thread returns immediately. A slow Telegram edit can
+   never stall recognition.
+2. **One worker owns every edit, so order is guaranteed.** A burst of segments
+   coalesces into the newest text — the intermediate frames are wasted edits
+   anyway, and Telegram would reject them.
+3. **Edits are spaced ~1 s apart, but the first one is immediate.** Telegram
    tolerates roughly one message edit per second per chat; going faster gets the
-   bot flood-limited. The immediate first frame matters: on the GPU box a short
-   voice message finishes in about a second, so waiting for the first interval
-   meant the bar never moved for the most common case.
-2. **The loop is stopped before the result is written, and `stop()` waits for any
-   edit already on the wire.** Otherwise a cancelled frame could land *after* the
-   transcript and overwrite it with `Listening…`. This is a real race, not a
-   theoretical one — cancelling the task was the first implementation, and it
-   reproduced.
+   bot flood-limited. The deadline is fixed when the text is parked, so a chatty
+   decoder cannot starve the message. The immediate first edit matters: a short
+   voice message finishes in about a second, so waiting for the interval would
+   show nothing.
+4. **The worker is stopped before the result is written, and `stop()` waits for
+   the edit already on the wire.** Otherwise a late push could land *after* the
+   final transcript and truncate it. This is a real race — cancelling the task
+   outright reproduced it. The handler also captures any failure and handles it
+   only after `stop()`, so an error path can never race a live edit.
 
-The bar never reaches 100%: the real transcript is what finishes the job.
+A rejected edit is decoration: it is logged and dropped, and the worker keeps
+going — one bad edit must not stop the message from ever updating.
 
-Stages are a plausible curve, not measured progress — the ASR engine reports no
-intermediate state. If that ever changes, only `transcription_frames()` has to
-change.
+The growing text is capped and truncated with the same entity-safe helper as the
+final transcript, so a long recording never produces an oversized message.
+
+Set `STREAMING=False` to send a static `🎤 Transcribing…` placeholder instead.
+Guest mode has no `typing…` indicator: the bot is not a chat member, so
+`sendChatAction` fails with `PEER_ID_INVALID`. The growing message is the only
+progress signal there.
 
 ### Formatting
 
@@ -267,8 +282,8 @@ All settings live in `.env`:
 | `LOG_LEVEL` | `INFO` | |
 | `MAX_MESSAGE_CHARS` | `4096` | Transcript is truncated to fit one message |
 | `TRANSCRIPT_TTL_HOURS` | `24` | How long transcript text is kept for buttons |
-| `ANIMATIONS` | `True` | Progress bar and the typing hint |
-| `ANIMATION_INTERVAL_SECONDS` | `1.2` | Delay between bar frames (Telegram allows ~1 edit/s) |
+| `STREAMING` | `True` | Fill the message with text while ASR/LLM decode |
+| `STREAM_INTERVAL_SECONDS` | `1.0` | Minimum gap between live edits (Telegram allows ~1 edit/s) |
 | `GPU_ACTIONS` | `False` | Show Translate/Summarize buttons; also builds the local LLM |
 | `LLM_MODEL` | `jncraton/Qwen2.5-7B-Instruct-ct2-int8` | CTranslate2 model used for Translate/Summarize |
 | `LLM_DEVICE` | `cuda` | `cuda` on the GPU box, `cpu` elsewhere |
@@ -403,7 +418,7 @@ retry rules and the recovery steps.
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-120 tests, no network and no model download: ASR is replaced by `FakeEngine`,
+140 tests, no network and no model download: ASR is replaced by `FakeEngine`,
 Telegram calls are captured by a fake `Bot`, and the LLM is a stub.
 
 ```
@@ -414,7 +429,8 @@ tests/test_guest_flow.py    handler logic: no voice, too long, whitelist, no dai
 tests/test_transcripts.py   storage, TTL, schema migration
 tests/test_callbacks.py     callback routing, keyboards, re-run, Back
 tests/test_llm.py           prompt assembly, quotas, prose summaries, timeouts
-tests/test_animation.py     progress frames, the stop() race
+tests/test_animation.py     live transcript, throttling, the stop() race
+tests/test_streaming.py     ASR segment stream, LLM token stream
 tests/test_startup.py       handshake retries, exit after a fatal error
 ```
 

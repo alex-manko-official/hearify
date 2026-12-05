@@ -13,10 +13,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Protocol
 
 log = logging.getLogger(__name__)
+
+# Called with the answer decoded so far. Must return quickly and never raise.
+TokenFn = Callable[[str], Awaitable[None]]
 
 
 class LlmUnavailable(Exception):
@@ -28,7 +32,13 @@ class LlmTimeout(Exception):
 
 
 class TextGenerator(Protocol):
-    async def generate(self, system: str, user: str) -> str: ...
+    async def generate(
+        self,
+        system: str,
+        user: str,
+        *,
+        on_token: TokenFn | None = None,
+    ) -> str: ...
 
     @property
     def model_name(self) -> str: ...
@@ -136,16 +146,68 @@ class QwenEngine:
             f"<|im_start|>assistant\n"
         )
 
-    async def generate(self, system: str, user: str) -> str:
+    async def generate(
+        self,
+        system: str,
+        user: str,
+        *,
+        on_token: TokenFn | None = None,
+    ) -> str:
         async with self._load_lock:
             await asyncio.to_thread(self._ensure_loaded)
 
         try:
             async with asyncio.timeout(self._timeout):
                 async with self._lock:
-                    return await asyncio.to_thread(self._generate_sync, system, user)
+                    if on_token is None:
+                        return await asyncio.to_thread(self._generate_sync, system, user)
+                    return await self._generate_streaming(system, user, on_token)
         except TimeoutError as exc:
             raise LlmTimeout(f"generation took longer than {self._timeout}s") from exc
+
+    async def _generate_streaming(self, system: str, user: str, on_token: TokenFn) -> str:
+        """Push the answer as it is produced.
+
+        There is no throttling here: the consumer (`LiveText`) owns the edit
+        pacing, because it is the only place that knows how fast Telegram
+        accepts edits. Pushing every token keeps that decision in one place —
+        two throttles in series would space edits at double the interval.
+        """
+        assert self._generator is not None and self._tokenizer is not None
+
+        prompt = self._chatml(system, user)
+        prompt_tokens = [self._tokenizer.id_to_token(i) for i in self._tokenizer.encode(prompt).ids]
+        vocab = self._tokenizer.get_vocab()
+
+        t0 = time.monotonic()
+        out_ids: list[int] = []
+        shown = ""
+
+        async for step in self._generator.async_generate_tokens(
+            [prompt_tokens],
+            max_length=self._max_tokens,
+            end_token="<|im_end|>",
+            repetition_penalty=1.05,
+        ):
+            token_id = vocab.get(step.token)
+            if token_id is None:
+                continue
+            out_ids.append(token_id)
+            current = self._tokenizer.decode(out_ids, skip_special_tokens=True)
+            if current == shown:
+                continue
+            shown = current
+            await on_token(current)
+
+        text = self._tokenizer.decode(out_ids, skip_special_tokens=True).strip()
+        elapsed = max(time.monotonic() - t0, 1e-6)
+        log.info(
+            "LLM: %d токенов за %.1f с (%.1f tok/s)",
+            len(out_ids),
+            elapsed,
+            len(out_ids) / elapsed,
+        )
+        return text
 
     def _generate_sync(self, system: str, user: str) -> str:
         assert self._generator is not None and self._tokenizer is not None
@@ -186,7 +248,13 @@ class NullLlm:
     async def warmup(self) -> None:
         return None
 
-    async def generate(self, system: str, user: str) -> str:
+    async def generate(
+        self,
+        system: str,
+        user: str,
+        *,
+        on_token: TokenFn | None = None,
+    ) -> str:
         raise LlmUnavailable("no LLM configured")
 
 

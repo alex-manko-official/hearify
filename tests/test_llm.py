@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from aiogram import Bot
 from aiogram.types import CallbackQuery, Chat, Message, User
@@ -53,10 +55,19 @@ class FakeLlm:
     async def warmup(self) -> None:
         return None
 
-    async def generate(self, system: str, user: str) -> str:
+    async def generate(self, system: str, user: str, *, on_token=None) -> str:
         self.calls.append((system, user))
         if self.raises is not None:
             raise self.raises
+        if on_token is not None:
+            # Stream in pieces, like the real generator, so the handler's
+            # throttled live-text path is exercised. The tiny sleep is what the
+            # real decoder does implicitly (one token takes time); without it
+            # the whole answer would arrive in one loop tick and there would be
+            # nothing to stream.
+            for cut in range(1, len(self.answer) + 1):
+                await on_token(self.answer[:cut])
+                await asyncio.sleep(0.005)
         return self.answer
 
 
@@ -449,3 +460,99 @@ def test_chatml_template_shape() -> None:
 def test_target_resolution_still_works() -> None:
     assert _target(guest_cb("t:translate:en"))[0] == "inline-1"
     assert _target(private_cb("t:translate:en"))[1] == 42
+
+
+# --- live answer text while the model streams -------------------------------
+
+
+async def test_translate_streams_partial_answer_into_the_message(storage) -> None:
+    """The message must show growing text before the final one arrives."""
+    settings = make_settings(GPU_ACTIONS=True, ADMIN_USER_IDS="42", STREAM_INTERVAL_SECONDS=0.5)
+    limiter = RateLimiter(storage, settings)
+    llm = FakeLlm(answer="hello there, friend")
+    bot = FakeBot()
+
+    await _do_llm(
+        guest_cb("t:translate:en", bot=bot),
+        bot,
+        record(),
+        "inline-1",
+        storage,
+        settings,
+        llm,
+        limiter,
+        action=kb.ACTION_TRANSLATE,
+        arg="en",
+        inline_id="inline-1",
+        chat_id=None,
+        message_id=None,
+    )
+
+    texts = [e.text for e in bot.edits]
+    partials = [t for t in texts if "▍" in t]
+    assert partials, f"no live edit was sent; got {texts}"
+    assert "hello" in partials[0] or "h" in partials[0]
+    # The final edit still wins and drops the block cursor.
+    assert "Translated to English" in texts[-1]
+    assert "▍" not in texts[-1]
+
+
+async def test_streaming_can_be_disabled(storage) -> None:
+    settings = make_settings(GPU_ACTIONS=True, ADMIN_USER_IDS="42", STREAMING=False)
+    limiter = RateLimiter(storage, settings)
+    llm = FakeLlm(answer="hello there")
+    bot = FakeBot()
+
+    await _do_llm(
+        guest_cb("t:translate:en", bot=bot),
+        bot,
+        record(),
+        "inline-1",
+        storage,
+        settings,
+        llm,
+        limiter,
+        action=kb.ACTION_TRANSLATE,
+        arg="en",
+        inline_id="inline-1",
+        chat_id=None,
+        message_id=None,
+    )
+    texts = [e.text for e in bot.edits]
+    assert not [t for t in texts if "▍" in t]
+    assert "Translated to English" in texts[-1]
+
+
+async def test_live_partial_edits_still_use_html_parse_mode(storage) -> None:
+    """Regular text like "x < y" must not break the message mid-stream.
+
+    The bot's default parse mode is HTML, and the partial pushes are plain
+    message text, so every live edit must carry escaped entities.
+    """
+    settings = make_settings(GPU_ACTIONS=True, ADMIN_USER_IDS="42", STREAM_INTERVAL_SECONDS=0.5)
+    limiter = RateLimiter(storage, settings)
+    llm = FakeLlm(answer="a < b and c > d")
+    bot = FakeBot()
+
+    await _do_llm(
+        guest_cb("t:translate:en", bot=bot),
+        bot,
+        record(),
+        "inline-1",
+        storage,
+        settings,
+        llm,
+        limiter,
+        action=kb.ACTION_TRANSLATE,
+        arg="en",
+        inline_id="inline-1",
+        chat_id=None,
+        message_id=None,
+    )
+
+    texts = [e.text for e in bot.edits]
+    partials = [t for t in texts if "▍" in t]
+    assert partials, f"no live edit was sent; got {texts}"
+    for text in partials:
+        assert "<b>" not in text.replace("<b>Translated to English</b>", "")
+    assert "&lt;" in texts[-1]

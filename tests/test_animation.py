@@ -1,58 +1,18 @@
-"""Animated progress: bar rendering, frame order and the stop-before-result rule.
+"""Live transcript: text fills the message, throttled, and never lands late.
 
-The important property is not how pretty a frame looks, but that the animation
-can never overwrite the real reply or keep editing after the handler is done.
+The properties that matter are not cosmetic: an edit must not outrun Telegram's
+rate limit, a push must not block the decoder, a stray push must never overwrite
+the finished transcript, and a rejected edit must never break the reply.
 """
 
 from __future__ import annotations
 
 import asyncio
 
+import pytest
+from app.asr.engine import Segment
 from app.services import animation as an
-from app.services.animation import Frame, ProgressReporter, bar, render
-
-
-def test_bar_clamps_out_of_range_shares() -> None:
-    assert bar(0) == an.BAR_EMPTY * an.BAR_CELLS
-    assert bar(1) == an.BAR_FULL * an.BAR_CELLS
-    assert bar(-3) == an.BAR_EMPTY * an.BAR_CELLS
-    assert bar(9) == an.BAR_FULL * an.BAR_CELLS
-
-
-def test_bar_fills_proportionally() -> None:
-    assert bar(0.5).count(an.BAR_FULL) == 5
-    assert bar(0.25).count(an.BAR_FULL) == 2  # round(2.5) -> 2 in banker's rounding
-
-
-def test_render_contains_stage_percent_and_seconds() -> None:
-    text = render(Frame("🎤", 0.45, "Listening"), 7.4)
-    assert "Listening" in text
-    assert "45%" in text
-    assert "7s" in text
-    assert "▰" in text
-
-
-def test_transcription_frames_are_strictly_increasing() -> None:
-    shares = [f.share for f in an.transcription_frames()]
-    assert shares == sorted(shares)
-    assert len(set(shares)) == len(shares), "a repeating share would look like a stuck bar"
-
-
-def test_transcription_frames_never_claim_completion() -> None:
-    """The bar must not hit 100%: the result is what finishes the job."""
-    assert all(f.share < 1.0 for f in an.transcription_frames())
-
-
-def test_llm_frames_strip_trailing_ellipsis() -> None:
-    """render() adds "…", so a label that already has it would read "…..."""
-    frames = an.llm_frames("🌐", "Translating…")
-    assert all("……" not in render(f) for f in frames)
-    assert any("Translating" in render(f) for f in frames)
-
-
-def test_initial_uses_first_frame() -> None:
-    frames = an.transcription_frames()
-    assert an.initial(frames) == render(frames[0], 0.0)
+from app.services.animation import GROWING, LiveText, live_body
 
 
 class Recorder:
@@ -66,133 +26,283 @@ class Recorder:
         self.texts.append(text)
 
 
-async def test_reporter_edits_and_stops() -> None:
+def seg(text: str) -> Segment:
+    return Segment(start=0.0, end=1.0, text=text)
+
+
+async def _until(cond, timeout: float = 2.0) -> None:
+    """Wait for the background worker to catch up with a push."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not cond():
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError("the live-text worker never sent the edit")
+        await asyncio.sleep(0.01)
+
+
+# --- rendering ---------------------------------------------------------------
+
+
+def test_live_body_marks_unfinished_text() -> None:
+    assert live_body("привет") == "привет" + GROWING
+
+
+def test_live_body_collapses_whitespace() -> None:
+    assert live_body("  привет \n  мир ") == "привет мир" + GROWING
+
+
+def test_live_body_escapes_html() -> None:
+    assert "&lt;b&gt;" in live_body("<b>hi</b>")
+
+
+def test_live_body_is_empty_for_no_text() -> None:
+    assert live_body("   ") == ""
+
+
+def test_live_body_respects_limit() -> None:
+    out = live_body("x" * 5000, limit=100)
+    assert len(out) <= 100
+    assert out.endswith(GROWING)
+
+
+def test_placeholder_is_the_busy_text() -> None:
+    assert LiveText(Recorder(), start_text="🎤 Transcribing…").placeholder() == "🎤 Transcribing…"
+
+
+def test_interval_floor_protects_against_flood_limits() -> None:
+    assert LiveText(Recorder(), interval=0.01)._interval >= 0.5
+
+
+def test_limit_defaults_to_telegram_max() -> None:
+    assert an.MAX_MESSAGE_CHARS == 4096
+
+
+# --- the push path -----------------------------------------------------------
+
+
+async def test_push_sends_full_text() -> None:
     edit = Recorder()
-    reporter = ProgressReporter(edit, an.transcription_frames(), interval=1.0)
-    await reporter.start()
-    assert reporter.running
-    await asyncio.sleep(0.05)
-    await reporter.stop()
-    assert not reporter.running
+    live = LiveText(edit, interval=0.5)
+    await live.start()
+    await live.push([seg("привет"), seg("мир")])
+    await _until(lambda: edit.texts)
+    await live.stop()
+    assert edit.texts == ["привет мир" + GROWING]
 
 
-async def test_stop_is_idempotent() -> None:
+async def test_push_is_noop_when_disabled() -> None:
+    live = LiveText(None)
+    assert not live.enabled
+    await live.start()
+    await live.push([seg("привет")])  # must not raise
+    await live.stop()
+    assert live.body("привет") == "привет" + GROWING
+
+
+@pytest.mark.parametrize("text", ["", "   "])
+async def test_empty_segments_are_ignored(text: str) -> None:
     edit = Recorder()
-    reporter = ProgressReporter(edit, an.transcription_frames(), interval=1.0)
-    await reporter.start()
-    await reporter.stop()
-    await reporter.stop()  # handlers call it in finally and again before restore
-    assert not reporter.running
+    live = LiveText(edit, interval=0.5)
+    await live.start()
+    await live.push([seg(text)])
+    await live.stop()
+    assert edit.texts == []
 
 
-async def test_stop_without_start_is_safe() -> None:
-    reporter = ProgressReporter(Recorder(), an.transcription_frames())
-    await reporter.stop()
+async def test_push_text_sends_pre_rendered_body() -> None:
+    edit = Recorder()
+    live = LiveText(edit, interval=0.5)
+    await live.start()
+    await live.push_text("📝 Summary\n\nготово")
+    await _until(lambda: edit.texts)
+    await live.stop()
+    assert edit.texts == ["📝 Summary\n\nготово"]
 
 
-async def test_no_editor_means_no_task() -> None:
-    reporter = ProgressReporter(None, an.transcription_frames())
-    await reporter.start()
-    assert not reporter.running
-    await reporter.stop()
+async def test_push_does_not_block_on_a_slow_edit() -> None:
+    """The decoder calls push from another thread; it must return at once."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow(text: str) -> None:
+        started.set()
+        await release.wait()
+
+    live = LiveText(slow, interval=0.5)
+    await live.start()
+    await asyncio.wait_for(live.push([seg("привет")]), timeout=0.2)
+    await asyncio.wait_for(started.wait(), timeout=0.5)
+    # The edit is still on the wire, and push already returned.
+    release.set()
+    await live.stop()
 
 
-async def test_failing_edit_does_not_kill_the_loop() -> None:
-    """A rejected frame is decoration; the request must survive it."""
+# --- throttling --------------------------------------------------------------
+
+
+async def test_duplicate_body_is_not_resent() -> None:
+    edit = Recorder()
+    live = LiveText(edit, interval=0.5)
+    await live.start()
+    await live.push([seg("привет")])
+    await _until(lambda: edit.texts)
+    await live.push([seg("привет")])
+    await live.stop()
+    assert len(edit.texts) == 1
+
+
+async def test_second_push_inside_interval_is_throttled() -> None:
+    """Telegram allows ~1 edit/s; a burst of segments must not flood it."""
+    edit = Recorder()
+    live = LiveText(edit, interval=1.0)
+    await live.start()
+    await live.push([seg("один")])
+    while not edit.texts:  # the first edit is sent without waiting
+        await asyncio.sleep(0.01)
+    await live.push([seg("один два")])
+    assert len(edit.texts) == 1
+    await live.stop()
+    # stop() drops the parked push: the caller writes the final text next.
+    assert len(edit.texts) == 1
+
+
+async def test_parked_push_is_delivered_after_the_interval() -> None:
+    edit = Recorder()
+    live = LiveText(edit, interval=0.6)
+    await live.start()
+    await live.push_text("один")
+    while not edit.texts:
+        await asyncio.sleep(0.01)
+    await live.push_text("один-два")
+    await asyncio.sleep(0.8)
+    assert edit.texts[-1] == "один-два"
+    await live.stop()
+
+
+async def test_bursts_collapse_into_the_newest_text() -> None:
+    """Only the latest text matters; the intermediate frames are wasted edits."""
+    edit = Recorder()
+    live = LiveText(edit, interval=0.5)
+    await live.start()
+    await live.push_text("a")
+    while not edit.texts:
+        await asyncio.sleep(0.01)
+    for text in ("ab", "abc", "abcd", "abcde"):
+        await live.push_text(text)
+    await asyncio.sleep(0.7)
+    assert edit.texts[0] == "a"
+    assert edit.texts[-1] == "abcde"
+    assert len(edit.texts) == 2
+    await live.stop()
+
+
+async def test_a_chatty_decoder_never_starves_the_message() -> None:
+    """Text arriving during the wait must not push the send further out.
+
+    The deadline is fixed when the push is parked. If it were recomputed per
+    push, a segment every 0.1 s with a 0.5 s interval would mean no edit at all.
+    """
+    edit = Recorder()
+    live = LiveText(edit, interval=0.5)
+    await live.start()
+    await live.push_text("0")
+    while not edit.texts:
+        await asyncio.sleep(0.01)
+    for i in range(1, 12):
+        await live.push_text("x" * i)
+        await asyncio.sleep(0.1)
+    assert len(edit.texts) >= 2, f"the message never updated: {edit.texts}"
+    await live.stop()
+
+
+# --- failure -----------------------------------------------------------------
+
+
+async def test_failing_edit_does_not_raise_and_does_not_kill_the_worker() -> None:
     edit = Recorder()
     edit.fail = True
-    reporter = ProgressReporter(edit, an.transcription_frames(), interval=1.0)
-    await reporter.start()
-    await asyncio.sleep(1.05)  # let at least one frame fail
-    assert reporter.running, "the loop stopped after a failed edit"
-    await reporter.stop()
+    live = LiveText(edit, interval=0.5)
+    await live.start()
+    await live.push_text("первый")  # must swallow the error
+    await asyncio.sleep(0.1)
+    edit.fail = False
+    await live.push_text("второй")
+    await asyncio.sleep(0.7)
+    await live.stop()
+    assert edit.texts == ["второй"], "one bad edit broke every later one"
+
+
+# --- the stop / result race --------------------------------------------------
 
 
 async def test_no_edits_after_stop() -> None:
     edit = Recorder()
-    reporter = ProgressReporter(edit, an.transcription_frames(), interval=1.0)
-    await reporter.start()
-    await asyncio.sleep(1.5)  # immediate frame + one paced frame
-    await reporter.stop()
+    live = LiveText(edit, interval=0.5)
+    await live.start()
+    await live.push([seg("один")])
+    await live.stop()
     settled = len(edit.texts)
-    await asyncio.sleep(1.5)
-    assert len(edit.texts) == settled, "a stale frame was written after stop"
+    await live.push([seg("один два")])
+    await asyncio.sleep(0.1)
+    assert len(edit.texts) == settled, "a push landed after the final text"
 
 
 async def test_stop_waits_for_in_flight_edit() -> None:
-    """The regression that matters: a frame landing after the result is written.
+    """The race that matters: a push landing after the result is written.
 
-    The handler writes the transcript right after stop() returns. If stop()
-    cancelled the request instead of letting it finish, the cancelled edit could
-    still reach Telegram and replace the transcript with "Listening…".
+    The handler writes the final transcript right after stop() returns. An edit
+    still on the wire could land after it and truncate it.
     """
     events: list[str] = []
 
     class Slow:
         async def __call__(self, text: str) -> None:
             events.append("edit-start")
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(0.3)
             events.append("edit-end")
 
-    reporter = ProgressReporter(Slow(), an.transcription_frames(), interval=1.0)
-    await reporter.start()
-    await asyncio.sleep(0.1)  # the immediate first frame is now in flight
-    assert events == ["edit-start"]
-    await reporter.stop()
-    # stop() must not return while an edit is still on the wire.
-    assert events == ["edit-start", "edit-end"]
-    n = len(events)
-    await asyncio.sleep(1.0)
-    assert len(events) == n
+    live = LiveText(Slow(), interval=0.5)
+    await live.start()
+    await live.push([seg("привет")])
+    while events != ["edit-start"]:
+        await asyncio.sleep(0.01)
+    await live.stop()
+    assert events == ["edit-start", "edit-end"], "the edit outlived stop()"
 
 
-async def test_sequence_stops_at_last_frame() -> None:
-    """No wrap-around: the bar must never jump from 92% back to 15%."""
+async def test_stop_is_idempotent() -> None:
+    live = LiveText(Recorder(), interval=0.5)
+    await live.start()
+    await live.push([seg("привет")])
+    await live.stop()
+    await live.stop()  # handlers stop in finally and again before restore
+
+
+async def test_stop_without_start_or_pushes_is_safe() -> None:
+    await LiveText(Recorder()).stop()
+
+
+async def test_start_is_idempotent() -> None:
     edit = Recorder()
-    frames = an.transcription_frames()
-    reporter = ProgressReporter(edit, frames, interval=1.0)
-    await reporter.start()
-    await asyncio.sleep(4.5)  # first frame is immediate, then 1s apart
-    await reporter.stop()
-    # Frames 2..N are edited; the first one is the placeholder sent by the caller.
-    assert len(edit.texts) == len(frames) - 1
-    assert "15%" not in "".join(edit.texts)
+    live = LiveText(edit, interval=0.5)
+    await live.start()
+    await live.start()  # a second start must not spawn a second worker
+    await live.push_text("a")
+    await asyncio.sleep(0.1)
+    await live.stop()
+    assert edit.texts == ["a"]
 
 
-async def test_first_frame_is_immediate() -> None:
-    """Short voice messages finish in ~1 s, so waiting one interval shows nothing."""
+def _long_body() -> str:
+    return "x" * 9000
+
+
+async def test_push_text_truncates_an_oversized_body() -> None:
+    """A 600-token answer must not be rejected by Telegram as too long."""
     edit = Recorder()
-    frames = an.transcription_frames()
-    reporter = ProgressReporter(edit, frames, interval=1.2)
-    await reporter.start()
-    await asyncio.sleep(0.3)
-    await reporter.stop()
-    assert len(edit.texts) == 1
-    assert "45%" in edit.texts[0]
-
-
-def test_text_at_clamps_instead_of_wrapping() -> None:
-    frames = an.transcription_frames()
-    reporter = ProgressReporter(None, frames, interval=1.0)
-    assert reporter.text_at(0) == an.render(frames[0], 0.0)
-    assert "92%" in reporter.text_at(len(frames) - 1)
-    assert "92%" in reporter.text_at(len(frames) + 5)
-
-
-async def test_frames_are_written_in_increasing_order() -> None:
-    import re
-
-    edit = Recorder()
-    frames = an.transcription_frames()
-    reporter = ProgressReporter(edit, frames, interval=1.0)
-    await reporter.start()
-    await asyncio.sleep(4.5)
-    await reporter.stop()
-    shares = [int(re.search(r"(\d+)%", t).group(1)) for t in edit.texts]
-    assert shares == sorted(shares)
-    assert len(set(shares)) == len(shares)
-
-
-def test_interval_floor_protects_against_flood_limits() -> None:
-    fast = ProgressReporter(Recorder(), an.transcription_frames(), interval=0.01)
-    assert fast._interval >= 1.0
+    live = LiveText(edit, interval=0.5, limit=200)
+    await live.start()
+    await live.push_text(_long_body())
+    await _until(lambda: edit.texts)
+    await live.stop()
+    assert len(edit.texts[0]) <= 200
+    assert edit.texts[0].endswith("…")
