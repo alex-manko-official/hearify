@@ -55,8 +55,16 @@ The text is throttled to one edit per second and switches off with `STREAMING=Fa
 | Command | Where | What it does |
 |---|---|---|
 | `/start` | Private | Short intro and how to summon the bot |
-| `/help` | Private | Full instructions |
-| `/stats` | Private | Last 24 h: requests, successes, users, seconds of audio |
+| `/help` | Anywhere | Full instructions |
+| `/commands` | Anywhere | Every command and button in one message |
+| `/privacy` | Anywhere | What is stored, for how long, and where it runs |
+| `/id` | Anywhere | This chat's id and your own |
+| `/stats` | Private, admins | Last 24 h: requests, successes, users, seconds of audio |
+
+The whole list is registered with `set_my_commands`, so `typing /` shows it. Private
+chats get all six; groups get only `/help` and `/privacy`, because the rest is noise
+in someone else's conversation. `/stats` is admin-only: it used to check
+`ALLOWED_USER_IDS`, which is empty by default, so anyone could read the metrics.
 
 - **Open to everyone.** `ALLOWED_USER_IDS` is empty by default; a non-empty list turns the bot into a whitelist.
 - **Unlimited transcriptions** — no daily cap on ASR.
@@ -333,7 +341,7 @@ the `Transcribe as…` button to pin a language per message.
   pruned on startup.
 - Metrics also go to SQLite: timestamp, user id, chat id, audio duration, ASR time,
   character count, status, model name.
-- `/stats` (private chat) prints the last 24 hours from the metrics table.
+- `/stats` (private chat, admins only) prints the last 24 hours from the metrics table.
 - To purge everything: stop the bot and delete `data\voice2text.db`.
 
 Local-only by design: audio and text never leave the machine running the bot.
@@ -422,13 +430,14 @@ retry rules and the recovery steps.
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-144 tests, no network and no model download: ASR is replaced by `FakeEngine`,
+155 tests, no network and no model download: ASR is replaced by `FakeEngine`,
 Telegram calls are captured by a fake `Bot`, and the LLM is a stub.
 
 ```
 tests/test_text.py          segment → paragraph assembly, truncation
 tests/test_formatting.py    HTML escaping, entity-safe truncation
 tests/test_limits.py        burst limits, failed requests not counted
+tests/test_commands.py      command menu scopes, every listed command handled
 tests/test_guest_flow.py    handler logic: no voice, too long, whitelist, no daily cap
 tests/test_transcripts.py   storage, TTL, schema migration
 tests/test_callbacks.py     callback routing, keyboards, re-run, Back
