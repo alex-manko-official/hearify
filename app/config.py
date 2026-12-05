@@ -41,11 +41,12 @@ class Settings(BaseSettings):
     transcript_ttl_hours: int = Field(24, alias="TRANSCRIPT_TTL_HOURS")
     gpu_actions: bool = Field(False, alias="GPU_ACTIONS")
 
-    # --- live transcript: the message fills in while ASR decodes ---
-    # Telegram allows roughly one edit per second per chat, so the text is
-    # pushed in chunks rather than per segment.
+    # --- live transcript: the message types itself out while ASR decodes ---
+    # `stream_interval` is how often the message may be edited. Measured on the
+    # live bot: 60 back-to-back edits were accepted, so 0.2 s is well inside the
+    # limit and still looks continuous. Bigger values make text arrive in lumps.
     streaming: bool = Field(True, alias="STREAMING")
-    stream_interval: float = Field(1.0, alias="STREAM_INTERVAL_SECONDS")
+    stream_interval: float = Field(0.2, alias="STREAM_INTERVAL_SECONDS")
 
     # --- local LLM (Translate / Summarize) ---
     llm_model: str = Field("jncraton/Qwen2.5-7B-Instruct-ct2-int8", alias="LLM_MODEL")

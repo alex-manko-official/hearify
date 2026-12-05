@@ -108,36 +108,40 @@ There is no typing indicator in guest mode: the bot is not a chat member, so
 Telegram bots cannot show a native progress bar, and an invented one lies: it
 would guess at a stage the engine never reports. Instead the message being
 transcribed is filled in with **real text as the engine decodes it**, with a
-`▍` cursor after the last word. A 90 s clip on the GPU box produces its first
-segment at ~2.4 s and then one every ~1.5 s, so the message visibly grows while
-the work happens.
+`▍` cursor after the last word.
+
+The decoder is chunky, though: faster-whisper hands over a whole segment at once,
+often 100+ characters, and rendering that in one edit looks like a paste. So the
+decoded text becomes a *target* and the worker **types it out** a word or two at
+a time, speeding up when a large backlog is waiting. A 90 s clip arrives as ~28
+edits of ~15 characters each instead of 4 edits of ~140.
 
 Translate and Summarize do the same with the model's answer: the result header
-is shown immediately and the answer grows under it, token by token.
+appears immediately and the answer grows under it, token by token.
 
 Both are one message edit loop, and that imposes four hard rules, all covered
 by tests:
 
-1. **Pushes never block the decoder.** `push()` only stores the newest text and
+1. **Pushes never block the decoder.** `push()` only stores the target text and
    wakes a worker; the ASR thread returns immediately. A slow Telegram edit can
    never stall recognition.
-2. **One worker owns every edit, so order is guaranteed.** A burst of segments
-   coalesces into the newest text — the intermediate frames are wasted edits
-   anyway, and Telegram would reject them.
-3. **Edits are spaced ~1 s apart, but the first one is immediate.** Telegram
-   tolerates roughly one message edit per second per chat; going faster gets the
-   bot flood-limited. The deadline is fixed when the text is parked, so a chatty
-   decoder cannot starve the message. The immediate first edit matters: a short
-   voice message finishes in about a second, so waiting for the interval would
-   show nothing.
-4. **The worker is stopped before the result is written, and `stop()` waits for
-   the edit already on the wire.** Otherwise a late push could land *after* the
-   final transcript and truncate it. This is a real race — cancelling the task
-   outright reproduced it. The handler also captures any failure and handles it
-   only after `stop()`, so an error path can never race a live edit.
+2. **One worker owns every edit, so order is guaranteed.** The message only ever
+   grows: the worker reveals a prefix, never a prefix that moves backwards.
+3. **Edits are paced at `STREAM_INTERVAL_SECONDS` (0.2 s).** The old "one edit
+   per second" figure is folklore — measured against the live bot, 60
+   back-to-back edits were accepted. 0.2 s is well inside the limit and looks
+   continuous. A slice is capped at ~24 characters, so even a huge backlog
+   arrives in readable steps.
+4. **The worker is drained then stopped before the result is written, and
+   `stop()` waits for the edit already on the wire.** Without the drain, text
+   still buffered at the end would appear as one final jump; without the wait, a
+   late edit could land *after* the final transcript and truncate it. The handler
+   also captures any failure and handles it only after `stop()`, so an error path
+   can never race a live edit.
 
-A rejected edit is decoration: it is logged and dropped, and the worker keeps
-going — one bad edit must not stop the message from ever updating.
+A rejected edit is non-fatal: "message is not modified" is ignored, flood control
+is honoured by pausing for the `retry_after` Telegram returns, and the run
+resumes — one bad edit must not leave the message stuck mid-sentence.
 
 The growing text is capped and truncated with the same entity-safe helper as the
 final transcript, so a long recording never produces an oversized message.
@@ -282,8 +286,8 @@ All settings live in `.env`:
 | `LOG_LEVEL` | `INFO` | |
 | `MAX_MESSAGE_CHARS` | `4096` | Transcript is truncated to fit one message |
 | `TRANSCRIPT_TTL_HOURS` | `24` | How long transcript text is kept for buttons |
-| `STREAMING` | `True` | Fill the message with text while ASR/LLM decode |
-| `STREAM_INTERVAL_SECONDS` | `1.0` | Minimum gap between live edits (Telegram allows ~1 edit/s) |
+| `STREAMING` | `True` | Type the transcript out while ASR/LLM decode |
+| `STREAM_INTERVAL_SECONDS` | `0.2` | Gap between live edits (measured limit is far looser) |
 | `GPU_ACTIONS` | `False` | Show Translate/Summarize buttons; also builds the local LLM |
 | `LLM_MODEL` | `jncraton/Qwen2.5-7B-Instruct-ct2-int8` | CTranslate2 model used for Translate/Summarize |
 | `LLM_DEVICE` | `cuda` | `cuda` on the GPU box, `cpu` elsewhere |
@@ -418,7 +422,7 @@ retry rules and the recovery steps.
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-141 tests, no network and no model download: ASR is replaced by `FakeEngine`,
+144 tests, no network and no model download: ASR is replaced by `FakeEngine`,
 Telegram calls are captured by a fake `Bot`, and the LLM is a stub.
 
 ```

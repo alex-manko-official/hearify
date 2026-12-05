@@ -396,12 +396,6 @@ async def _do_llm(
             markup=None,
         )
 
-    live = animation.LiveText(
-        edit if config.live_text else None,
-        limit=config.max_message_chars,
-        interval=config.stream_interval,
-        start_text=busy,
-    )
     await _edit(
         bot,
         inline_message_id=inline_id,
@@ -424,12 +418,27 @@ async def _do_llm(
         system, user = prompts.summarize_prompt(source)
         header = texts_actions.SUMMARIZE_HEADER
 
-    async def push(answer_so_far: str) -> None:
-        """Redraw the growing answer under the header that will stay there."""
+    def render(answer_so_far: str) -> str:
+        """The message body for the answer decoded so far.
+
+        The header stays put from the first character, so the finished message
+        does not jump when the real text replaces the last frame.
+        """
         body = plain(as_prose(answer_so_far) if action == kb.ACTION_SUMMARIZE else answer_so_far)
         if not body:
-            return
-        await live.push_text(f"{header}\n\n{body}{animation.GROWING}")
+            return busy
+        return fit_escaped(f"{header}\n\n{body}{animation.GROWING}", config.max_message_chars)
+
+    live = animation.LiveText(
+        edit if config.live_text else None,
+        limit=config.max_message_chars,
+        interval=config.stream_interval,
+        start_text=busy,
+        render=render,
+    )
+
+    async def push(answer_so_far: str) -> None:
+        await live.push_text(answer_so_far)
 
     # The live text must be stopped *before* the error path restores the
     # original transcript, otherwise a parked push would overwrite it. So the
