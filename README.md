@@ -418,7 +418,7 @@ retry rules and the recovery steps.
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-140 tests, no network and no model download: ASR is replaced by `FakeEngine`,
+141 tests, no network and no model download: ASR is replaced by `FakeEngine`,
 Telegram calls are captured by a fake `Bot`, and the LLM is a stub.
 
 ```
