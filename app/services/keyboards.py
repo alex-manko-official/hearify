@@ -55,12 +55,10 @@ def main_keyboard(
     ]
 
     if gpu_actions:
-        rows.append(
-            [
-                _btn("🌐 Translate", ACTION_TRANSLATE),
-                _btn("📝 Summarize", ACTION_SUMMARIZE),
-            ]
-        )
+        # One button per row: at half width the labels compete with the text,
+        # and these are the two actions people actually reach for.
+        rows.append([_btn("🌐 Translate", ACTION_TRANSLATE)])
+        rows.append([_btn("📝 Summarize", ACTION_SUMMARIZE)])
 
     if can_rerun:
         rows.append([_btn("🔁 Transcribe as…", ACTION_RERUN)])

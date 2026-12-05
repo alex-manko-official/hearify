@@ -176,6 +176,16 @@ def test_keyboard_with_gpu_actions() -> None:
     assert any("Summarize" in x for x in all_labels)
 
 
+def test_gpu_actions_get_a_full_width_row_each() -> None:
+    """Translate and Summarize are the main actions: one button per row."""
+    markup = kb.main_keyboard(timestamps_visible=False, gpu_actions=True)
+    rows = markup.inline_keyboard
+    for name in ("Translate", "Summarize"):
+        matching = [row for row in rows if any(name in b.text for b in row)]
+        assert len(matching) == 1, f"{name} is missing"
+        assert len(matching[0]) == 1, f"{name} shares its row with a neighbour"
+
+
 def test_keyboard_switches_timestamps_label() -> None:
     shown = kb.main_keyboard(timestamps_visible=True, gpu_actions=False)
     hidden = kb.main_keyboard(timestamps_visible=False, gpu_actions=False)
