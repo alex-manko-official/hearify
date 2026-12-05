@@ -20,6 +20,7 @@ from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import ErrorEvent, Update
 
 from app.asr.engine import build_engine, init_warmup_audio
+from app.commands import register as register_commands
 from app.config import ROOT, settings
 from app.handlers.callbacks import build_router as build_callbacks_router
 from app.handlers.guest import build_router
@@ -170,6 +171,9 @@ async def main() -> None:
     limiter = RateLimiter(storage, settings)
     service = TranscriptionService(bot, engine, storage, limiter, settings)
     llm = build_llm(settings)
+
+    # Publish the "/" menu. Failure is non-fatal: the bot works without it.
+    await register_commands(bot)
 
     dp = Dispatcher()
     dp["service"] = service

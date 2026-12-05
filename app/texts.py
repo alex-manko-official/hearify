@@ -27,6 +27,42 @@ HELP_TEXT = (
 NOT_ALLOWED_PRIVATE = "This bot is private."
 NOT_ALLOWED_SILENT = ""
 
+# --- /commands: what every button and command does ---
+COMMANDS_TEXT = (
+    "<b>Hearify</b> — everything it can do.\n\n"
+    "<b>Transcribe</b>\n"
+    "Reply to a voice message with <code>@{username}</code> in any chat — I do not "
+    "need to be a member. In private, just send me the audio.\n\n"
+    "<b>Buttons under a transcript</b>\n"
+    "⏱ <b>Timestamps</b> / 📄 <b>Plain text</b> — switch between paragraphs and "
+    "<code>[0:12]</code> blocks.\n"
+    "🔁 <b>Transcribe as…</b> — re-run with a fixed language, or back to auto.\n"
+    "🌐 <b>Translate</b> — into English or Russian.\n"
+    "📝 <b>Summarize</b> — a short written summary.\n"
+    "🗑 <b>Delete</b> — clear the transcript.\n\n"
+    "<b>Commands</b>\n"
+    "/start — how to use me\n"
+    "/help — full instructions\n"
+    "/commands — this list\n"
+    "/privacy — what I store\n"
+    "/id — this chat's id"
+)
+
+# --- /privacy: the data policy, in plain words ---
+PRIVACY_TEXT = (
+    "<b>What I keep</b>\n"
+    "Audio is downloaded, transcribed, then deleted. I keep the transcript text "
+    "and the original <code>file_id</code>, and only so the buttons work.\n\n"
+    "Transcripts live for <b>{ttl} hours</b>, then expire. After that the buttons "
+    "answer “no longer available”.\n\n"
+    "Speech recognition runs on this machine. No audio and no text is sent to an "
+    "external service.\n\n"
+    "I store usage counters (who, when, how many seconds) to enforce rate limits."
+)
+
+# --- /id ---
+CHAT_ID = "This chat: <code>{chat_id}</code>\nYour id: <code>{user_id}</code>"
+
 # --- statuses ---
 BUSY = "🎤 Transcribing…"
 BUSY_TITLE = "Transcribing…"

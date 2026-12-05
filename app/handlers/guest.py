@@ -169,25 +169,64 @@ def build_router() -> Router:
             )
         log.info("guest_message: reply sent (%d chars)", len(result.text))
 
-    @router.message(CommandStart(), lambda m: m.chat.type == "private")
+    @router.message(CommandStart())
     async def on_start(message: Message, bot: Bot, config: Settings) -> None:
+        if message.chat.type != "private":
+            return  # a greeting in someone else's chat is noise
         if not _gate(message, config):
             await message.answer(texts.NOT_ALLOWED_PRIVATE)
             return
         username = await bot_username(bot)
         await message.answer(texts.START_TEXT.format(username=username))
 
-    @router.message(Command("help"), lambda m: m.chat.type == "private")
+    # /help, /commands, /privacy and /id answer anywhere: in a group the bot only
+    # receives commands when it is a member, which is exactly when a reply is
+    # wanted. `_gate` still applies, so a whitelist stays a whitelist.
+    @router.message(Command("help"))
     async def on_help(message: Message, bot: Bot, config: Settings) -> None:
         if not _gate(message, config):
-            await message.answer(texts.NOT_ALLOWED_PRIVATE)
+            if message.chat.type == "private":
+                await message.answer(texts.NOT_ALLOWED_PRIVATE)
             return
         username = await bot_username(bot)
         await message.answer(texts.HELP_TEXT.format(username=username))
 
-    @router.message(Command("stats"), lambda m: m.chat.type == "private")
-    async def on_stats(message: Message, bot: Bot, config: Settings, storage: Storage) -> None:
+    @router.message(Command("commands"))
+    async def on_commands(message: Message, bot: Bot, config: Settings) -> None:
         if not _gate(message, config):
+            if message.chat.type == "private":
+                await message.answer(texts.NOT_ALLOWED_PRIVATE)
+            return
+        username = await bot_username(bot)
+        await message.answer(texts.COMMANDS_TEXT.format(username=username))
+
+    @router.message(Command("privacy"))
+    async def on_privacy(message: Message, config: Settings) -> None:
+        if not _gate(message, config):
+            if message.chat.type == "private":
+                await message.answer(texts.NOT_ALLOWED_PRIVATE)
+            return
+        await message.answer(texts.PRIVACY_TEXT.format(ttl=config.transcript_ttl_hours))
+
+    @router.message(Command("id"))
+    async def on_id(message: Message, config: Settings) -> None:
+        if not _gate(message, config):
+            return
+        await message.answer(
+            texts.CHAT_ID.format(
+                chat_id=message.chat.id,
+                user_id=message.from_user.id if message.from_user else 0,
+            )
+        )
+
+    @router.message(Command("stats"))
+    async def on_stats(message: Message, config: Settings, storage: Storage) -> None:
+        # Metrics are not public: `is_allowed` says nothing about who may read
+        # them, and ALLOWED_USER_IDS is empty by default, so it let everyone in.
+        user_id = message.from_user.id if message.from_user else None
+        if not config.is_admin(user_id):
+            if message.chat.type == "private":
+                await message.answer(texts.NOT_ALLOWED_PRIVATE)
             return
         stats = await storage.stats(24)
         await message.answer(
