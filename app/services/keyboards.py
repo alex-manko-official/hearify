@@ -54,8 +54,6 @@ GPU_ONLY = {ACTION_TRANSLATE, ACTION_SUMMARIZE}
 STYLE_DANGER = "danger"
 STYLE_SUCCESS = "success"
 STYLE_PRIMARY = "primary"
-# Обычная кнопка: Telegram рисует её в дефолтном цвете темы.
-STYLE_PLAIN = None
 
 
 def _btn(
