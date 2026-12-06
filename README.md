@@ -188,8 +188,8 @@ Every button is coloured, and the colour carries meaning rather than decoration:
 
 | Colour | Meaning | Buttons |
 |---|---|---|
-| **primary** (blue) | leads somewhere: opens a submenu or produces new text | Summarize, More, Timestamps, Transcribe as…, Back |
-| **success** (green) | this step gives you the result | Translate, the two languages in its submenu |
+| **success** (green) | press it and you get a result: new text or another view | Summarize, Timestamps, Transcribe as…, Translate and its languages |
+| **primary** (blue) | navigation only | More, Back |
 | **danger** (red) | irreversible | Delete only |
 
 Delete is also the last row, alone: it used to share a row with a harmless toggle,

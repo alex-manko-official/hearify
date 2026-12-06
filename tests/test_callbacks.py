@@ -257,6 +257,33 @@ def test_every_button_is_coloured() -> None:
                 assert btn.style is not None, f"{btn.text} is uncoloured"
 
 
+def test_green_marks_actions_that_produce_a_result() -> None:
+    """Green = press it and you get something back. Blue stays for navigation."""
+    green_expected = ("Summarize", "Timestamps", "Plain text", "Transcribe as")
+    for markup in (
+        kb.main_keyboard(timestamps_visible=False, gpu_actions=True),
+        kb.main_keyboard(timestamps_visible=True, gpu_actions=False),
+        kb.more_keyboard(timestamps_visible=False, gpu_actions=True),
+    ):
+        for row in markup.inline_keyboard:
+            for btn in row:
+                should_be_green = any(name in btn.text for name in green_expected)
+                if should_be_green:
+                    assert btn.style == kb.STYLE_SUCCESS, f"{btn.text} should be green"
+
+
+def test_blue_is_only_navigation() -> None:
+    """Only More and Back navigate; nothing that produces text is blue."""
+    for markup in (
+        kb.main_keyboard(timestamps_visible=False, gpu_actions=True),
+        kb.more_keyboard(timestamps_visible=False, gpu_actions=True),
+    ):
+        for row in markup.inline_keyboard:
+            for btn in row:
+                if btn.style == kb.STYLE_PRIMARY:
+                    assert btn.text in ("⋯ More", "← Back"), f"{btn.text} should not be blue"
+
+
 def test_translate_language_choice_is_green() -> None:
     """Picking a language is the step that produces the result, so it reads as go."""
     for row in kb.translate_keyboard(timestamps_visible=False).inline_keyboard:

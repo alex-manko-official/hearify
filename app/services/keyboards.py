@@ -9,18 +9,16 @@ Telegram разрешает ботам. Значение проверяется 
 запрос с "Invalid button style specified", поэтому допустимые значения
 закреплены тестом.
 
-Палитра, а не украшательство. Цвет несёт ровно три смысла, и кнопки
-раскрашены по действию, а не по порядку:
+Палитра, а не украшательство. Цвет несёт ровно два смысла:
 
-  primary (синий)  — ведёт дальше: открывает подменю или создаёт новый текст.
-                     Timestamps, Translate, Summarize, Transcribe as…, Back.
-  success (зелёный)— текст готов, действие вернуло полезный результат.
-                     Translate во фразе «вот твой перевод», результат в подменю.
-  danger  (красный)— необратимо: удаляет или перезаписывает расшифровку.
-                     Delete.
+  success (зелёный) — даёт результат. Всё, что превращает звук в другой текст
+                     или другой вид: Summarize, Timestamps, Transcribe as…,
+                     Translate и выбор языка в нём.
+  primary (синий)   — только навигация: More, Back.
+  danger  (красный) — необратимо: Delete.
 
-Ничего нейтрального здесь не осталось намеренно: серые кнопки вперемешку с
-цветными читаются как недоделка, а не как «по умолчанию».
+То есть зелёный = «нажми и получишь», синий = «куда-то ведёт», красный =
+«не вернуть». Кнопки, у которых нет ни того, ни другого смысла, не осталось.
 """
 
 from __future__ import annotations
@@ -80,7 +78,7 @@ def main_keyboard(
     """
     if gpu_actions:
         top = [
-            _btn("📝 Summarize", ACTION_SUMMARIZE, style=STYLE_PRIMARY),
+            _btn("📝 Summarize", ACTION_SUMMARIZE, style=STYLE_SUCCESS),
         ]
         if can_rerun:
             top.append(_btn("⋯ More", ACTION_MORE, style=STYLE_PRIMARY))
@@ -103,7 +101,7 @@ def _toggle_btn(timestamps_visible: bool) -> InlineKeyboardButton:
         "📄 Plain text" if timestamps_visible else "⏱ Timestamps",
         ACTION_TIMES,
         "plain" if timestamps_visible else "times",
-        style=STYLE_PRIMARY,
+        style=STYLE_SUCCESS,
     )
 
 
@@ -121,7 +119,7 @@ def more_keyboard(
         rows.append([_btn("🌐 Translate", ACTION_TRANSLATE, style=STYLE_SUCCESS)])
 
     if can_rerun:
-        rows.append([_btn("🔁 Transcribe as…", ACTION_RERUN, style=STYLE_PRIMARY)])
+        rows.append([_btn("🔁 Transcribe as…", ACTION_RERUN, style=STYLE_SUCCESS)])
 
     rows.append([_btn("← Back", ACTION_BACK, style=STYLE_PRIMARY)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -130,7 +128,7 @@ def more_keyboard(
 def rerun_keyboard(*, timestamps_visible: bool, gpu_actions: bool) -> InlineKeyboardMarkup:
     """Выбор языка для повторного распознавания."""
     langs = [("🇷🇺 RU", "ru"), ("🇬🇧 EN", "en"), ("🌍 Auto", "auto")]
-    rows = [[_btn(label, ACTION_RERUN, lang, style=STYLE_PRIMARY) for label, lang in langs]]
+    rows = [[_btn(label, ACTION_RERUN, lang, style=STYLE_SUCCESS) for label, lang in langs]]
     rows.append([_btn("← Back", ACTION_BACK, style=STYLE_PRIMARY)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
