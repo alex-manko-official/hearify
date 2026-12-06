@@ -173,6 +173,16 @@ Under each transcript there is an inline keyboard; the button list lives in
 [Features](#result-buttons). Pressing a button edits **the same message** — no new
 messages in the chat.
 
+Ordinary actions occupy one full-width row each, the timestamp toggle first (it is
+pressed most), and **Delete is the last row, alone**. That is deliberate: it used
+to share a row with a harmless toggle, so aiming at one could hit the other.
+
+Delete is the only coloured button: `style="danger"`. The Bot API accepts exactly
+`danger`, `primary` and `success`, and **rejects the whole request** on anything
+else, so the values are pinned by a test. Translate, Summarize and Back are left
+neutral: they are peers or reversible, and colouring them would imply a
+recommendation that does not exist.
+
 Callbacks arrive with `inline_message_id` (guest) or `chat_id` + `message_id`
 (private chat), so the handler resolves the target with one rule.
 
