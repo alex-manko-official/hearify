@@ -184,13 +184,18 @@ message**; no new messages appear in the chat.
 Without a local model (`GPU_ACTIONS=False`) there is no Summarize, so the toggle
 takes its place rather than leaving a lone button on the row.
 
-Every button is coloured, and the colour carries meaning rather than decoration:
+Colour marks only what it can distinguish, everything else stays a normal button:
 
 | Colour | Meaning | Buttons |
 |---|---|---|
-| **success** (green) | press it and you get a result: new text or another view | Summarize, Timestamps, Transcribe as…, Translate and its languages |
+| **success** (green) | the main action of this keyboard | Summarize |
 | **primary** (blue) | navigation only | More, Back |
 | **danger** (red) | irreversible | Delete only |
+| plain | alternatives of equal weight | Timestamps, Translate, Transcribe as…, language choices |
+
+The buttons inside `More` are deliberately uncoloured. They are a list of
+alternatives, not a call to action, and colouring all of them turned the column
+into a traffic light that said nothing.
 
 Delete is also the last row, alone: it used to share a row with a harmless toggle,
 so aiming at one could hit the other.
@@ -458,7 +463,7 @@ retry rules and the recovery steps.
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-177 tests, no network and no model download: ASR is replaced by `FakeEngine`,
+178 tests, no network and no model download: ASR is replaced by `FakeEngine`,
 Telegram calls are captured by a fake `Bot`, and the LLM is a stub. Several
 tests exist purely as regression pins for bugs that reached production — the
 message that exceeded 4096 characters, the callback answered twice, the quota

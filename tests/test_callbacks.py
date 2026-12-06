@@ -279,34 +279,75 @@ def test_delete_is_the_only_red_button() -> None:
     assert red == ["🗑 Delete"]
 
 
-def test_every_button_is_coloured() -> None:
-    """No grey buttons left: a mixed keyboard reads as unfinished."""
+def test_colour_marks_only_the_three_meanings() -> None:
+    """Green = the main action, blue = navigation, red = irreversible.
+
+    Everything else is a plain button on purpose: the actions inside `More` are
+    alternatives of equal weight, and colouring all of them read as a traffic
+    light rather than a hint.
+    """
     markups = [
         kb.main_keyboard(timestamps_visible=False, gpu_actions=True),
         kb.main_keyboard(timestamps_visible=True, gpu_actions=True),
-        kb.main_keyboard(timestamps_visible=False, gpu_actions=False, can_rerun=False),
+        kb.main_keyboard(timestamps_visible=False, gpu_actions=False),
+        kb.more_keyboard(timestamps_visible=False, gpu_actions=True),
         kb.rerun_keyboard(timestamps_visible=False, gpu_actions=True),
         kb.translate_keyboard(timestamps_visible=False),
     ]
+    coloured = set()
     for markup in markups:
         for row in markup.inline_keyboard:
             for btn in row:
-                assert btn.style is not None, f"{btn.text} is uncoloured"
+                if btn.style is not None:
+                    coloured.add((btn.text, btn.style))
+    assert coloured == {
+        ("📝 Summarize", kb.STYLE_SUCCESS),
+        ("⋯ More", kb.STYLE_PRIMARY),
+        ("← Back", kb.STYLE_PRIMARY),
+        ("🗑 Delete", kb.STYLE_DANGER),
+    }
 
 
-def test_green_marks_actions_that_produce_a_result() -> None:
-    """Green = press it and you get something back. Blue stays for navigation."""
-    green_expected = ("Summarize", "Timestamps", "Plain text", "Transcribe as")
+def test_more_actions_are_plain_buttons() -> None:
+    """Timestamps, Translate and Transcribe as are ordinary buttons."""
+    for label in ("Timestamps", "Translate", "Transcribe as"):
+        seen = False
+        for markup in (
+            kb.main_keyboard(timestamps_visible=False, gpu_actions=False),
+            kb.more_keyboard(timestamps_visible=False, gpu_actions=True),
+        ):
+            for row in markup.inline_keyboard:
+                for btn in row:
+                    if label in btn.text:
+                        seen = True
+                        assert btn.style is None, f"{btn.text} should be plain"
+        assert seen, f"{label} is missing from the keyboards"
+
+
+def test_timestamps_toggle_stays_plain_in_both_states() -> None:
+    for visible in (False, True):
+        for markup in (
+            kb.main_keyboard(timestamps_visible=visible, gpu_actions=False),
+            kb.more_keyboard(timestamps_visible=visible, gpu_actions=True),
+        ):
+            for row in markup.inline_keyboard:
+                for btn in row:
+                    if "Timestamps" in btn.text or "Plain text" in btn.text:
+                        assert btn.style is None
+
+
+def test_language_choices_are_plain() -> None:
+    """A pick-list is not a call to action; only Back is coloured."""
     for markup in (
-        kb.main_keyboard(timestamps_visible=False, gpu_actions=True),
-        kb.main_keyboard(timestamps_visible=True, gpu_actions=False),
-        kb.more_keyboard(timestamps_visible=False, gpu_actions=True),
+        kb.rerun_keyboard(timestamps_visible=False, gpu_actions=True),
+        kb.translate_keyboard(timestamps_visible=False),
     ):
         for row in markup.inline_keyboard:
             for btn in row:
-                should_be_green = any(name in btn.text for name in green_expected)
-                if should_be_green:
-                    assert btn.style == kb.STYLE_SUCCESS, f"{btn.text} should be green"
+                if "Back" in btn.text:
+                    assert btn.style == kb.STYLE_PRIMARY
+                else:
+                    assert btn.style is None, f"{btn.text} should be plain"
 
 
 def test_blue_is_only_navigation() -> None:
@@ -319,16 +360,6 @@ def test_blue_is_only_navigation() -> None:
             for btn in row:
                 if btn.style == kb.STYLE_PRIMARY:
                     assert btn.text in ("⋯ More", "← Back"), f"{btn.text} should not be blue"
-
-
-def test_translate_language_choice_is_green() -> None:
-    """Picking a language is the step that produces the result, so it reads as go."""
-    for row in kb.translate_keyboard(timestamps_visible=False).inline_keyboard:
-        for btn in row:
-            if "Back" in btn.text:
-                assert btn.style == kb.STYLE_PRIMARY
-            else:
-                assert btn.style == kb.STYLE_SUCCESS
 
 
 def test_button_styles_are_ones_telegram_accepts() -> None:

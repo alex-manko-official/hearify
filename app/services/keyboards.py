@@ -9,16 +9,17 @@ Telegram разрешает ботам. Значение проверяется 
 запрос с "Invalid button style specified", поэтому допустимые значения
 закреплены тестом.
 
-Палитра, а не украшательство. Цвет несёт ровно два смысла:
+Палитра минимальная, цвет несёт ровно два смысла:
 
-  success (зелёный) — даёт результат. Всё, что превращает звук в другой текст
-                     или другой вид: Summarize, Timestamps, Transcribe as…,
-                     Translate и выбор языка в нём.
-  primary (синий)   — только навигация: More, Back.
+  success (зелёный) — главное действие клавиатуры: Summarize.
+  primary (синий)   — навигация: More, Back.
   danger  (красный) — необратимо: Delete.
 
-То есть зелёный = «нажми и получишь», синий = «куда-то ведёт», красный =
-«не вернуть». Кнопки, у которых нет ни того, ни другого смысла, не осталось.
+Всё остальное намеренно без цвета. Действия внутри `More` (Timestamps,
+Translate, Transcribe as… и выбор языка) — обычные кнопки: их много, они
+равнозначны, и три разных цвета в столбце читались как светофор, а не как
+подсказка. Цвет остался там, где он что-то различает: главное действие,
+навигация и необратимое удаление.
 """
 
 from __future__ import annotations
@@ -53,6 +54,8 @@ GPU_ONLY = {ACTION_TRANSLATE, ACTION_SUMMARIZE}
 STYLE_DANGER = "danger"
 STYLE_SUCCESS = "success"
 STYLE_PRIMARY = "primary"
+# Обычная кнопка: Telegram рисует её в дефолтном цвете темы.
+STYLE_PLAIN = None
 
 
 def _btn(
@@ -104,11 +107,11 @@ def main_keyboard(
 
 
 def _toggle_btn(timestamps_visible: bool) -> InlineKeyboardButton:
+    """Переключатель вида. Обычная кнопка: это второстепенное действие."""
     return _btn(
         "📄 Plain text" if timestamps_visible else "⏱ Timestamps",
         ACTION_TIMES,
         "plain" if timestamps_visible else "times",
-        style=STYLE_SUCCESS,
     )
 
 
@@ -118,15 +121,18 @@ def more_keyboard(
     """Everything that does not fit on the main keyboard.
 
     The transcript stays above; only the buttons change. Back restores the main
-    row without toggling the view.
+    row without toggling the view. The actions here are plain buttons on
+    purpose: they are alternatives of equal weight, and colouring all of them
+    made the column read as a traffic light. Only Back navigates, so only Back
+    is coloured.
     """
     rows: list[list[InlineKeyboardButton]] = [[_toggle_btn(timestamps_visible)]]
 
     if gpu_actions:
-        rows.append([_btn("🌐 Translate", ACTION_TRANSLATE, style=STYLE_SUCCESS)])
+        rows.append([_btn("🌐 Translate", ACTION_TRANSLATE)])
 
     if can_rerun:
-        rows.append([_btn("🔁 Transcribe as…", ACTION_RERUN, style=STYLE_SUCCESS)])
+        rows.append([_btn("🔁 Transcribe as…", ACTION_RERUN)])
 
     rows.append([_btn("← Back", ACTION_BACK, style=STYLE_PRIMARY)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -135,7 +141,7 @@ def more_keyboard(
 def rerun_keyboard(*, timestamps_visible: bool, gpu_actions: bool) -> InlineKeyboardMarkup:
     """Выбор языка для повторного распознавания."""
     langs = [("🇷🇺 RU", "ru"), ("🇬🇧 EN", "en"), ("🌍 Auto", "auto")]
-    rows = [[_btn(label, ACTION_RERUN, lang, style=STYLE_SUCCESS) for label, lang in langs]]
+    rows = [[_btn(label, ACTION_RERUN, lang) for label, lang in langs]]
     rows.append([_btn("← Back", ACTION_BACK, style=STYLE_PRIMARY)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -149,12 +155,10 @@ TRANSLATE_LANGS = [("🇬🇧 English", "en"), ("🇷🇺 Russian", "ru")]
 
 
 def translate_keyboard(*, timestamps_visible: bool) -> InlineKeyboardMarkup:
-    """Language choice for translation: picking a language is the useful step."""
-    rows = [
-        [
-            _btn(label, ACTION_TRANSLATE, code, style=STYLE_SUCCESS)
-            for label, code in TRANSLATE_LANGS
-        ]
-    ]
+    """Language choice for translation.
+
+    The language buttons are plain: they are a pick-list, not a call to action.
+    """
+    rows = [[_btn(label, ACTION_TRANSLATE, code) for label, code in TRANSLATE_LANGS]]
     rows.append([_btn("← Back", ACTION_BACK, style=STYLE_PRIMARY)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
