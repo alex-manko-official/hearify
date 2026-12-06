@@ -169,20 +169,27 @@ The transcript itself is never translated: it stays in the language Whisper dete
 
 ### Buttons
 
-Under each transcript there is an inline keyboard; the button list lives in
-[Features](#result-buttons). Pressing a button edits **the same message** — no new
-messages in the chat.
+Two buttons carry the common cases, everything else lives behind `More`:
 
-Ordinary actions occupy one full-width row each, the timestamp toggle first (it is
-pressed most), and **Delete is the last row, alone**. That is deliberate: it used
-to share a row with a harmless toggle, so aiming at one could hit the other.
+```
+[ 📝 Summarize ] [ ⋯ More ]
+[        🗑 Delete        ]
+```
+
+Five full-width rows pushed the transcript itself off the screen on a phone. `More`
+holds the rest — the timestamp toggle, Translate and Transcribe as… — and `Back`
+returns to this row without toggling the view. Pressing a button edits **the same
+message**; no new messages appear in the chat.
+
+Without a local model (`GPU_ACTIONS=False`) there is no Summarize, so the toggle
+takes its place rather than leaving a lone button on the row.
 
 Every button is coloured, and the colour carries meaning rather than decoration:
 
 | Colour | Meaning | Buttons |
 |---|---|---|
-| **primary** (blue) | leads somewhere: opens a submenu or produces new text | Timestamps, Translate, Summarize, Transcribe as…, Back |
-| **success** (green) | this step gives you the result | the two languages in the Translate submenu |
+| **primary** (blue) | leads somewhere: opens a submenu or produces new text | Summarize, More, Timestamps, Transcribe as…, Back |
+| **success** (green) | this step gives you the result | Translate, the two languages in its submenu |
 | **danger** (red) | irreversible | Delete only |
 
 Delete is also the last row, alone: it used to share a row with a harmless toggle,

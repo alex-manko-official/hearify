@@ -106,14 +106,43 @@ async def on_action(
             return
 
         if action == kb.ACTION_TIMES:
-            await _do_times(cb, bot, rec, config, want_times=callback_data.arg != "plain")
+            await _do_times(
+                cb,
+                bot,
+                rec,
+                config,
+                key=key,
+                storage=storage,
+                want_times=callback_data.arg != "plain",
+            )
         elif action == kb.ACTION_BACK:
-            # Submenus (rerun, translate) leave the message showing a question.
-            # "Back" must restore the transcript and the main keyboard without
-            # toggling anything: switching the view here would mean the user has
-            # to press Back twice to get where they were.
+            # Submenus (more, rerun, translate) leave the message showing a
+            # question or a different keyboard. "Back" must restore the
+            # transcript and the main keyboard without toggling anything:
+            # switching the view here would mean the user has to press Back
+            # twice to get where they were.
             await cb.answer()
             await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
+        elif action == kb.ACTION_MORE:
+            await cb.answer()
+            if rec.state == STATE_TIMES:
+                text = (
+                    f"{texts_actions.TIMESTAMP_HEADER} · "
+                    f"{fmt_duration(rec.duration)}\n\n{_timed_body(rec)}"
+                )
+            else:
+                text = rec.text_html
+            await _edit(
+                bot,
+                inline_message_id=inline_id,
+                chat_id=chat_id,
+                message_id=message_id,
+                text=text,
+                markup=kb.more_keyboard(
+                    timestamps_visible=rec.state == STATE_TIMES,
+                    gpu_actions=config.gpu_actions,
+                ),
+            )
         elif action == kb.ACTION_RERUN and not callback_data.arg:
             # первый клик: показать выбор языка
             await cb.answer()
@@ -228,6 +257,8 @@ async def _do_times(
     rec: TranscriptRecord,
     config: Settings,
     *,
+    key: str | None,
+    storage: Storage,
     want_times: bool,
 ) -> None:
     inline_id, chat_id, message_id = _target(cb)
@@ -251,6 +282,11 @@ async def _do_times(
     )
     if rec.state != state:
         rec.state = state
+        # Persist it: More/Back rebuild the message from the record, and a state
+        # that lives only in this one callback's memory makes them come back
+        # with the wrong view.
+        if key is not None:
+            await storage.transcripts.set_state(key, state)
 
 
 async def _do_rerun(
@@ -535,18 +571,23 @@ async def _restore(
     chat_id: int | None,
     message_id: int | None,
 ) -> None:
-    """Put the original transcript back so the message is never left with 'busy'.
+    """Put the transcript back so the message is never left with 'busy'.
 
-    Restores ``text_html`` verbatim — the same thing the user saw before entering
-    a submenu. Rendering a header here would change the message on an action that
-    is supposed to be a no-op besides returning.
+    Restores the view the user was in, not always the plain one: after entering
+    More from the timestamps view, Back must return to the timestamps view.
     """
+    if rec.state == STATE_TIMES:
+        text = (
+            f"{texts_actions.TIMESTAMP_HEADER} · {fmt_duration(rec.duration)}\n\n{_timed_body(rec)}"
+        )
+    else:
+        text = rec.text_html
     await _edit(
         bot,
         inline_message_id=inline_id,
         chat_id=chat_id,
         message_id=message_id,
-        text=rec.text_html,
+        text=text,
         markup=kb.main_keyboard(
             timestamps_visible=rec.state == STATE_TIMES,
             gpu_actions=config.gpu_actions,

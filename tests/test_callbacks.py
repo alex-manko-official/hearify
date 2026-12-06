@@ -172,18 +172,44 @@ def test_keyboard_without_gpu_actions() -> None:
 def test_keyboard_with_gpu_actions() -> None:
     markup = kb.main_keyboard(timestamps_visible=False, gpu_actions=True)
     all_labels = [b.text for row in markup.inline_keyboard for b in row]
-    assert any("Translate" in x for x in all_labels)
     assert any("Summarize" in x for x in all_labels)
+    assert any("More" in x for x in all_labels)
+    # Translate is a rare action now; it lives behind More.
+    assert not any("Translate" in x for x in all_labels)
 
 
-def test_gpu_actions_get_a_full_width_row_each() -> None:
-    """Translate and Summarize are the main actions: one button per row."""
-    markup = kb.main_keyboard(timestamps_visible=False, gpu_actions=True)
-    rows = markup.inline_keyboard
-    for name in ("Translate", "Summarize"):
-        matching = [row for row in rows if any(name in b.text for b in row)]
-        assert len(matching) == 1, f"{name} is missing"
-        assert len(matching[0]) == 1, f"{name} shares its row with a neighbour"
+def test_main_keyboard_is_two_rows_plus_delete() -> None:
+    """Five full-width rows pushed the transcript off a phone screen."""
+    rows = kb.main_keyboard(timestamps_visible=False, gpu_actions=True).inline_keyboard
+    assert len(rows) == 2, [len(r) for r in rows]
+    assert len(rows[0]) == 2, "Summarize and More share the top row"
+    assert len(rows[1]) == 1, "Delete gets its own row"
+
+
+def test_more_holds_the_remaining_actions() -> None:
+    """Everything not on the main keyboard must be reachable from More."""
+    main = {
+        b.text
+        for row in kb.main_keyboard(timestamps_visible=False, gpu_actions=True).inline_keyboard
+        for b in row
+    }
+    more = {
+        b.text
+        for row in kb.more_keyboard(timestamps_visible=False, gpu_actions=True).inline_keyboard
+        for b in row
+    }
+    for expected in ("Translate", "Transcribe as", "Timestamps", "Back"):
+        assert any(expected in x for x in more), f"{expected} is not in More"
+        assert not any(expected in x for x in main), f"{expected} should not be on the main row"
+
+
+def test_without_gpu_actions_the_toggle_takes_the_top_row() -> None:
+    """No model means no Summarize: one lonely button would look broken."""
+    rows = kb.main_keyboard(timestamps_visible=False, gpu_actions=False).inline_keyboard
+    labels = [[b.text for b in row] for row in rows]
+    assert any("Timestamps" in x for x in labels[0])
+    assert any("More" in x for x in labels[0])
+    assert "Delete" in labels[-1][0]
 
 
 def test_delete_is_last_and_full_width() -> None:
@@ -477,10 +503,16 @@ async def test_times_action_sets_state(storage) -> None:
         bot,
         rec,
         make_settings(),
+        key="inline-1",
+        storage=storage,
         want_times=True,
     )
     assert rec.state == STATE_TIMES
     assert "[0:00]" in bot.edits[-1].text
+    # The state must reach SQLite: More/Back rebuild from the stored record.
+    stored = await storage.transcripts.get("inline-1")
+    assert stored is not None
+    assert stored.state == STATE_TIMES
 
 
 async def test_back_returns_without_changing_the_view(storage) -> None:

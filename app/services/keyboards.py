@@ -46,6 +46,7 @@ ACTION_RERUN = "rerun"
 ACTION_BACK = "back"
 ACTION_TRANSLATE = "translate"
 ACTION_SUMMARIZE = "summarize"
+ACTION_MORE = "more"
 
 # Действия, которым нужна модель. На CPU они отвечают заглушкой.
 GPU_ONLY = {ACTION_TRANSLATE, ACTION_SUMMARIZE}
@@ -69,34 +70,60 @@ def _btn(
 def main_keyboard(
     *, timestamps_visible: bool, gpu_actions: bool, can_rerun: bool = True
 ) -> InlineKeyboardMarkup:
-    """Клавиатура под готовой расшифровкой.
+    """The keyboard under a finished transcript.
 
-    Порядок: разовые действия сверху, самое частое (переключение вида) первым,
-    разрушительное — последним и во всю ширину, чтобы палец не попадал в него,
-    целясь в соседнюю кнопку.
+    Two buttons carry the common cases, everything else lives behind `More`.
+    Five full-width rows pushed the transcript itself off the screen on a phone.
+
+        [ 📝 Summarize ] [ ⋯ More ]
+        [        🗑 Delete        ]   <- full width, red, last
     """
-    rows: list[list[InlineKeyboardButton]] = [
-        [
-            _btn(
-                "📄 Plain text" if timestamps_visible else "⏱ Timestamps",
-                ACTION_TIMES,
-                "plain" if timestamps_visible else "times",
-                style=STYLE_PRIMARY,
-            )
-        ]
-    ]
-
     if gpu_actions:
-        # One button per row: these are the two actions people actually reach for.
-        rows.append([_btn("🌐 Translate", ACTION_TRANSLATE, style=STYLE_PRIMARY)])
-        rows.append([_btn("📝 Summarize", ACTION_SUMMARIZE, style=STYLE_PRIMARY)])
-
-    if can_rerun:
-        rows.append([_btn("🔁 Transcribe as…", ACTION_RERUN, style=STYLE_PRIMARY)])
+        top = [
+            _btn("📝 Summarize", ACTION_SUMMARIZE, style=STYLE_PRIMARY),
+        ]
+        if can_rerun:
+            top.append(_btn("⋯ More", ACTION_MORE, style=STYLE_PRIMARY))
+        rows: list[list[InlineKeyboardButton]] = [top]
+    else:
+        # No model means no Summarize. Rather than show one lonely button, the
+        # first row becomes the view toggle people press most.
+        rows = [[_toggle_btn(timestamps_visible)]]
+        if can_rerun:
+            rows[0].append(_btn("⋯ More", ACTION_MORE, style=STYLE_PRIMARY))
 
     # Destructive and last: full width, red, separated from everything else.
     rows.append([_btn("🗑 Delete", ACTION_DELETE, style=STYLE_DANGER)])
 
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _toggle_btn(timestamps_visible: bool) -> InlineKeyboardButton:
+    return _btn(
+        "📄 Plain text" if timestamps_visible else "⏱ Timestamps",
+        ACTION_TIMES,
+        "plain" if timestamps_visible else "times",
+        style=STYLE_PRIMARY,
+    )
+
+
+def more_keyboard(
+    *, timestamps_visible: bool, gpu_actions: bool, can_rerun: bool = True
+) -> InlineKeyboardMarkup:
+    """Everything that does not fit on the main keyboard.
+
+    The transcript stays above; only the buttons change. Back restores the main
+    row without toggling the view.
+    """
+    rows: list[list[InlineKeyboardButton]] = [[_toggle_btn(timestamps_visible)]]
+
+    if gpu_actions:
+        rows.append([_btn("🌐 Translate", ACTION_TRANSLATE, style=STYLE_SUCCESS)])
+
+    if can_rerun:
+        rows.append([_btn("🔁 Transcribe as…", ACTION_RERUN, style=STYLE_PRIMARY)])
+
+    rows.append([_btn("← Back", ACTION_BACK, style=STYLE_PRIMARY)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
