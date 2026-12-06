@@ -177,11 +177,19 @@ Ordinary actions occupy one full-width row each, the timestamp toggle first (it 
 pressed most), and **Delete is the last row, alone**. That is deliberate: it used
 to share a row with a harmless toggle, so aiming at one could hit the other.
 
-Delete is the only coloured button: `style="danger"`. The Bot API accepts exactly
-`danger`, `primary` and `success`, and **rejects the whole request** on anything
-else, so the values are pinned by a test. Translate, Summarize and Back are left
-neutral: they are peers or reversible, and colouring them would imply a
-recommendation that does not exist.
+Every button is coloured, and the colour carries meaning rather than decoration:
+
+| Colour | Meaning | Buttons |
+|---|---|---|
+| **primary** (blue) | leads somewhere: opens a submenu or produces new text | Timestamps, Translate, Summarize, Transcribe as…, Back |
+| **success** (green) | this step gives you the result | the two languages in the Translate submenu |
+| **danger** (red) | irreversible | Delete only |
+
+Delete is also the last row, alone: it used to share a row with a harmless toggle,
+so aiming at one could hit the other.
+
+The Bot API accepts exactly `danger`, `primary` and `success`, and **rejects the
+whole request** on anything else, so the values are pinned by a test.
 
 Callbacks arrive with `inline_message_id` (guest) or `chat_id` + `message_id`
 (private chat), so the handler resolves the target with one rule.

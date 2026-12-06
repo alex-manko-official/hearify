@@ -201,15 +201,44 @@ def test_delete_is_last_and_full_width() -> None:
             assert where == [len(rows) - 1]
 
 
-def test_delete_is_the_only_coloured_button() -> None:
-    """Red is a warning, not decoration: one meaning, one button."""
-    markup = kb.main_keyboard(timestamps_visible=False, gpu_actions=True)
-    coloured = [
-        (b.text, b.style) for row in markup.inline_keyboard for b in row if b.style is not None
+def test_delete_is_the_only_red_button() -> None:
+    """Red means irreversible. Nothing else may borrow it."""
+    red = []
+    for markup in (
+        kb.main_keyboard(timestamps_visible=False, gpu_actions=True),
+        kb.rerun_keyboard(timestamps_visible=False, gpu_actions=True),
+        kb.translate_keyboard(timestamps_visible=False),
+    ):
+        for row in markup.inline_keyboard:
+            for btn in row:
+                if btn.style == kb.STYLE_DANGER:
+                    red.append(btn.text)
+    assert red == ["🗑 Delete"]
+
+
+def test_every_button_is_coloured() -> None:
+    """No grey buttons left: a mixed keyboard reads as unfinished."""
+    markups = [
+        kb.main_keyboard(timestamps_visible=False, gpu_actions=True),
+        kb.main_keyboard(timestamps_visible=True, gpu_actions=True),
+        kb.main_keyboard(timestamps_visible=False, gpu_actions=False, can_rerun=False),
+        kb.rerun_keyboard(timestamps_visible=False, gpu_actions=True),
+        kb.translate_keyboard(timestamps_visible=False),
     ]
-    assert len(coloured) == 1
-    assert "Delete" in coloured[0][0]
-    assert coloured[0][1] == kb.STYLE_DANGER
+    for markup in markups:
+        for row in markup.inline_keyboard:
+            for btn in row:
+                assert btn.style is not None, f"{btn.text} is uncoloured"
+
+
+def test_translate_language_choice_is_green() -> None:
+    """Picking a language is the step that produces the result, so it reads as go."""
+    for row in kb.translate_keyboard(timestamps_visible=False).inline_keyboard:
+        for btn in row:
+            if "Back" in btn.text:
+                assert btn.style == kb.STYLE_PRIMARY
+            else:
+                assert btn.style == kb.STYLE_SUCCESS
 
 
 def test_button_styles_are_ones_telegram_accepts() -> None:
