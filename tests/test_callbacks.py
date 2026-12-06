@@ -186,6 +186,45 @@ def test_gpu_actions_get_a_full_width_row_each() -> None:
         assert len(matching[0]) == 1, f"{name} shares its row with a neighbour"
 
 
+def test_delete_is_last_and_full_width() -> None:
+    """Delete is destructive: it must not sit next to a button aimed at by mistake."""
+    for gpu in (False, True):
+        for rerun in (False, True):
+            rows = kb.main_keyboard(
+                timestamps_visible=False, gpu_actions=gpu, can_rerun=rerun
+            ).inline_keyboard
+            last = rows[-1]
+            assert len(last) == 1, "Delete must own a full-width row"
+            assert "Delete" in last[0].text
+            # and it appears nowhere else
+            where = [i for i, row in enumerate(rows) if any("Delete" in b.text for b in row)]
+            assert where == [len(rows) - 1]
+
+
+def test_delete_is_the_only_coloured_button() -> None:
+    """Red is a warning, not decoration: one meaning, one button."""
+    markup = kb.main_keyboard(timestamps_visible=False, gpu_actions=True)
+    coloured = [
+        (b.text, b.style) for row in markup.inline_keyboard for b in row if b.style is not None
+    ]
+    assert len(coloured) == 1
+    assert "Delete" in coloured[0][0]
+    assert coloured[0][1] == kb.STYLE_DANGER
+
+
+def test_button_styles_are_ones_telegram_accepts() -> None:
+    """An unknown style is rejected by the Bot API, so pin the allowed values."""
+    allowed = {"danger", "success", "primary", None}
+    for markup in (
+        kb.main_keyboard(timestamps_visible=False, gpu_actions=True),
+        kb.rerun_keyboard(timestamps_visible=False, gpu_actions=True),
+        kb.translate_keyboard(timestamps_visible=False),
+    ):
+        for row in markup.inline_keyboard:
+            for btn in row:
+                assert btn.style in allowed, f"{btn.text}: bad style {btn.style!r}"
+
+
 def test_keyboard_switches_timestamps_label() -> None:
     shown = kb.main_keyboard(timestamps_visible=True, gpu_actions=False)
     hidden = kb.main_keyboard(timestamps_visible=False, gpu_actions=False)
