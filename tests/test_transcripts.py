@@ -162,3 +162,26 @@ async def test_migration_from_old_schema(tmp_path) -> None:
         assert got.text_html == "старый текст"
     finally:
         await st.close()
+
+
+async def test_old_dedup_table_is_dropped(tmp_path) -> None:
+    """The `seen` table was never used; an old database still carries it."""
+    import aiosqlite
+
+    db_path = tmp_path / "legacy.db"
+    async with aiosqlite.connect(db_path) as db:
+        await db.executescript(
+            "CREATE TABLE seen (query_id TEXT PRIMARY KEY, ts REAL NOT NULL);"
+            "INSERT INTO seen VALUES ('q1', 1.0);"
+        )
+        await db.commit()
+
+    st = Storage(db_path)
+    await st.open()
+    try:
+        cur = await st.db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        tables = {row[0] for row in await cur.fetchall()}
+        assert "seen" not in tables
+        assert {"transcripts", "usage", "llm_usage"} <= tables
+    finally:
+        await st.close()

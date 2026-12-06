@@ -36,6 +36,10 @@ CREATE TABLE IF NOT EXISTS llm_usage (
     ok INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_llm_usage_user_ts ON llm_usage(user_id, ts);
+
+-- The dedup table was never used and is gone from the code. DROP is idempotent
+-- and clears the copy that older databases already carry.
+DROP TABLE IF EXISTS seen;
 """
 
 

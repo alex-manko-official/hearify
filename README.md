@@ -458,7 +458,7 @@ retry rules and the recovery steps.
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-173 tests, no network and no model download: ASR is replaced by `FakeEngine`,
+177 tests, no network and no model download: ASR is replaced by `FakeEngine`,
 Telegram calls are captured by a fake `Bot`, and the LLM is a stub. Several
 tests exist purely as regression pins for bugs that reached production — the
 message that exceeded 4096 characters, the callback answered twice, the quota
