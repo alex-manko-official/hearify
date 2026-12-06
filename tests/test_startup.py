@@ -18,7 +18,7 @@ import asyncio
 
 import pytest
 from aiogram.exceptions import TelegramNetworkError, TelegramUnauthorizedError
-from app.main import _connect
+from app.main import _connect, _gpu_keepalive
 
 
 class FakeBot:
@@ -103,6 +103,83 @@ async def test_connect_is_cancellable_while_sleeping() -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+# --- GPU keep-alive ---
+
+
+class _CountingEngine:
+    """Stands in for the ASR engine and records each keep-alive probe."""
+
+    model_name = "counting"
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.calls: list[tuple[object, float]] = []
+        self._fail = fail
+
+    async def transcribe(self, audio_path, duration, language=None, *, on_partial=None):
+        from app.asr.engine import Segment, Transcript
+
+        self.calls.append((audio_path, duration))
+        if self._fail:
+            raise RuntimeError("cuda exploded")
+        return Transcript(
+            text="",
+            language=None,
+            language_probability=0.0,
+            duration=duration,
+            asr_ms=1,
+            segments=[Segment(start=0.0, end=1.0, text="")],
+        )
+
+    async def warmup(self) -> None:
+        return None
+
+
+async def test_keepalive_probes_the_model_repeatedly(tmp_path) -> None:
+    """The wake-up cost lands on the first real message; probe before it hits."""
+    engine = _CountingEngine()
+    audio = tmp_path / "_warmup.wav"
+    audio.write_bytes(b"RIFF")
+
+    task = asyncio.create_task(_gpu_keepalive(engine, interval=0.01))
+    try:
+        await asyncio.sleep(0.1)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert len(engine.calls) >= 2, "the probe must repeat, not run once"
+    assert all(duration == 1.0 for _, duration in engine.calls)
+
+
+async def test_keepalive_survives_model_failures(tmp_path) -> None:
+    """A broken probe must not kill the loop, and must not escape as a crash."""
+    engine = _CountingEngine(fail=True)
+
+    task = asyncio.create_task(_gpu_keepalive(engine, interval=0.01))
+    try:
+        await asyncio.sleep(0.1)
+        assert not task.done(), "the loop must keep running after a failure"
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert len(engine.calls) >= 2
+
+
+async def test_keepalive_is_cancellable_while_sleeping() -> None:
+    """Shutdown must not wait for the next probe."""
+    engine = _CountingEngine()
+
+    task = asyncio.create_task(_gpu_keepalive(engine))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert engine.calls == []
 
 
 def test_interpreter_exits_despite_non_daemon_threads() -> None:

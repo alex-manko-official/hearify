@@ -251,6 +251,11 @@ def _build_warmup_audio() -> bytes:
 _WARMUP_AUDIO: Path = None  # type: ignore[assignment]
 
 
+def warmup_audio_path() -> Path:
+    """The silent second used for warm-up, also reused by the GPU keep-alive."""
+    return _WARMUP_AUDIO
+
+
 def init_warmup_audio(tmp_dir: Path) -> None:
     global _WARMUP_AUDIO
     tmp_dir.mkdir(parents=True, exist_ok=True)

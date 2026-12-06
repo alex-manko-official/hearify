@@ -19,7 +19,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import ErrorEvent, Update
 
-from app.asr.engine import build_engine, init_warmup_audio
+from app.asr.engine import Transcriber, build_engine, init_warmup_audio, warmup_audio_path
 from app.commands import register as register_commands
 from app.config import ROOT, settings
 from app.handlers.callbacks import build_router as build_callbacks_router
@@ -74,6 +74,13 @@ STARTUP_RETRY_MAX = 60.0
 # only at startup meant a 24 h TTL translated to "until the next deploy".
 PRUNE_EVERY_MINUTES = 30
 
+# Seconds between GPU keep-alive probes. Measured on the school laptop: the very
+# first transcription after a few idle minutes takes 1.7 s, the same call in a
+# busy process takes 146 ms, and after a three-hour gap the probe itself ran
+# 27.8 s. The GPU drops out of its boost state and has to be woken up, and the
+# bill lands on the first real user. A short silent clip keeps it awake.
+GPU_KEEPALIVE_SECONDS = 120
+
 
 async def _prune_forever(storage: Storage, *, interval: float = PRUNE_EVERY_MINUTES * 60) -> None:
     """Periodically drop transcripts and dedup markers past their TTL."""
@@ -88,6 +95,36 @@ async def _prune_forever(storage: Storage, *, interval: float = PRUNE_EVERY_MINU
         except Exception:
             # A failed sweep must not kill the loop; the next one retries.
             log.exception("periodic prune failed")
+
+
+async def _gpu_keepalive(engine: Transcriber, *, interval: float = GPU_KEEPALIVE_SECONDS) -> None:
+    """Decode a second of silence now and then so the GPU stays in boost.
+
+    This is not a cache trick: the model is already in VRAM and stays there. The
+    cost is that the *core* clocks fall back when the card is idle, and the next
+    real message pays for the wake-up — 1.7 s after five idle minutes, 27.8 s
+    after three idle hours, against 146 ms while warm. The probe is the cheapest
+    thing that touches the same code path (one silent second), so it both keeps
+    the clocks up and proves the model still works.
+
+    Failures are logged and ignored: a keep-alive that crashes is worse than no
+    keep-alive, and the next real request will report the real problem.
+    """
+    loop = asyncio.get_running_loop()
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            started = loop.time()
+            transcript = await engine.transcribe(warmup_audio_path(), duration=1.0)
+            log.debug(
+                "gpu keep-alive: %.0f ms, %d segments",
+                (loop.time() - started) * 1000,
+                len(transcript.segments),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("gpu keep-alive failed", exc_info=True)
 
 
 async def _connect(
@@ -203,6 +240,11 @@ async def main() -> None:
     warmup_task = asyncio.create_task(llm.warmup())
     log.info("LLM warm-up started in the background")
     prune_task = asyncio.create_task(_prune_forever(storage))
+    keepalive_task = asyncio.create_task(_gpu_keepalive(engine))
+    log.info(
+        "GPU keep-alive every %d s: the first message after an idle gap otherwise pays the wake-up",
+        GPU_KEEPALIVE_SECONDS,
+    )
 
     # Publish the "/" menu. Failure is non-fatal: the bot works without it.
     await register_commands(bot)
@@ -221,7 +263,7 @@ async def main() -> None:
     try:
         await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES)
     finally:
-        for task in (warmup_task, prune_task):
+        for task in (warmup_task, prune_task, keepalive_task):
             if not task.done():
                 task.cancel()
         await bot.session.close()

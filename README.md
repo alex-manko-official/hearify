@@ -463,7 +463,7 @@ retry rules and the recovery steps.
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-178 tests, no network and no model download: ASR is replaced by `FakeEngine`,
+181 tests, no network and no model download: ASR is replaced by `FakeEngine`,
 Telegram calls are captured by a fake `Bot`, and the LLM is a stub. Several
 tests exist purely as regression pins for bugs that reached production — the
 message that exceeded 4096 characters, the callback answered twice, the quota
@@ -526,6 +526,14 @@ Measured on a laptop (Ryzen 7 7730U, no CUDA, `small`/`int8`):
 
 The model warms up at startup with a 1 s silence clip, so the first real request
 does not pay the kernel-compilation cost.
+
+Startup warm-up is not enough on a laptop GPU. The card drops out of boost when
+idle, and the first message after a gap pays for waking it: measured on the
+school box, 146 ms while warm, 1.7 s after five idle minutes, 27.8 s after three
+idle hours. A background task therefore decodes the same silent second every
+`GPU_KEEPALIVE_SECONDS` (120 s) — the cheapest call that touches the real path —
+so the cost never lands on a user. It logs at debug level and a failed probe is
+ignored rather than allowed to kill the loop.
 
 ---
 
