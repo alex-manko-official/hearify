@@ -60,17 +60,39 @@ class RateLimiter:
             return True, None
 
     async def acquire_llm(self, user_id: int, action: str) -> tuple[bool, str | None]:
-        """Daily quota for one LLM action (translate / summarize). Admins exempt."""
+        """Daily quota for one LLM action (translate / summarize). Admins exempt.
+
+        A slot is *reserved* here, not just checked: the counter sees the
+        reservation immediately, so two presses in the same second cannot both
+        pass a limit of one. Generation takes seconds, and checking without
+        recording let six simultaneous presses through a limit of three.
+
+        The reservation is written as a pending row (`ok=0`) that counts against
+        the quota immediately; `record_llm(ok=True)` turns it into a real action,
+        and `record_llm(ok=False)` deletes it, so a failed action costs nothing.
+        A callback that dies between the two leaves one unused reservation,
+        which ages out of the rolling window on its own.
+        """
         if self._settings.is_admin(user_id):
             return True, None
         async with self._lock(user_id):
             used = await self._storage.count_llm_since(user_id, time.time() - DAY)
             if used >= self._daily_llm:
                 return False, texts.DAILY_LLM_LIMIT.format(n=self._daily_llm)
+            await self._storage.log_llm(user_id=user_id, action=action, ok=False)
             return True, None
 
     async def record_llm(self, user_id: int, action: str, *, ok: bool = True) -> None:
-        await self._storage.log_llm(user_id=user_id, action=action, ok=ok)
+        """Settle the reservation made by `acquire_llm`.
+
+        `ok=True` marks the pending row as used; `ok=False` deletes it, so the
+        slot is returned. A failure is never left in the table as a counted
+        action.
+        """
+        if ok:
+            await self._storage.complete_llm(user_id=user_id, action=action)
+        else:
+            await self._storage.release_llm(user_id=user_id, action=action)
 
     def slot(self) -> asyncio.Semaphore:
         """Global slot held during transcription."""

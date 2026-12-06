@@ -32,15 +32,12 @@ from collections.abc import Awaitable, Callable
 from time import monotonic
 
 from app import texts
-from app.services.formatting import fit_escaped, plain
+from app.services.formatting import MAX_MESSAGE_CHARS, fit_escaped, plain
 
 log = logging.getLogger(__name__)
 
 EditFn = Callable[[str], Awaitable[object]]
 RenderFn = Callable[[str], str]
-
-# Single source of truth for the max length of one Telegram message.
-MAX_MESSAGE_CHARS = 4096
 
 # The tail that tells the user the text is still growing. A block cursor, not a
 # spinner: it reads as "unfinished sentence" rather than "loading".

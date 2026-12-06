@@ -156,7 +156,12 @@ def build_router() -> Router:
             except Exception:
                 log.exception("guest_message: editMessageText failed, sending a separate reply")
 
-        fallback = await message.answer_guest_query(result=article(result.text))
+        # The keyboard must come with the fallback too: it was dropped, so a
+        # user whose edit failed got a transcript with no buttons at all, even
+        # though the record was saved and every action was available.
+        fallback = await message.answer_guest_query(
+            result=article(result.text, reply_markup=keyboard)
+        )
         if fallback.inline_message_id:
             await remember(
                 storage,

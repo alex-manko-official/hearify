@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import pytest
 from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, Chat, Message, User
 from app.asr.engine import Segment
 from app.config import Settings
-from app.handlers.callbacks import _target, _timed_body
+from app.handlers.callbacks import _target, _timed_body, on_action
 from app.services import keyboards as kb
 from app.services.limits import RateLimiter
 from app.storage.db import Storage
@@ -107,6 +108,20 @@ class _NoLlm:
 
     async def generate(self, system: str, user: str) -> str:
         raise AssertionError("Back must never call the model")
+
+
+class _BrokenLlm:
+    """A model that is configured but cannot answer, like a missing GPU."""
+
+    model_name = "broken"
+
+    async def warmup(self) -> None:
+        return None
+
+    async def generate(self, system: str, user: str, *, on_token=None) -> str:
+        from app.llm.engine import LlmUnavailable
+
+        raise LlmUnavailable("no gpu")
 
 
 class FakeService:
@@ -212,6 +227,27 @@ def test_without_gpu_actions_the_toggle_takes_the_top_row() -> None:
     assert "Delete" in labels[-1][0]
 
 
+def test_more_exists_even_when_rerun_is_hidden() -> None:
+    """`can_rerun=False` used to remove More too, stranding Timestamps and Translate.
+
+    The main row had only Summarize and Delete, and there was no road to the
+    submenu, so the view toggle became unreachable.
+    """
+    rows = kb.main_keyboard(
+        timestamps_visible=False, gpu_actions=True, can_rerun=False
+    ).inline_keyboard
+    labels = {b.text for row in rows for b in row}
+    assert any("More" in x for x in labels)
+    more = {
+        b.text
+        for row in kb.more_keyboard(
+            timestamps_visible=False, gpu_actions=True, can_rerun=False
+        ).inline_keyboard
+        for b in row
+    }
+    assert any("Timestamps" in x for x in more)
+
+
 def test_delete_is_last_and_full_width() -> None:
     """Delete is destructive: it must not sit next to a button aimed at by mistake."""
     for gpu in (False, True):
@@ -219,10 +255,11 @@ def test_delete_is_last_and_full_width() -> None:
             rows = kb.main_keyboard(
                 timestamps_visible=False, gpu_actions=gpu, can_rerun=rerun
             ).inline_keyboard
+            matching = [row for row in rows if any("Delete" in b.text for b in row)]
+            assert len(matching) == 1, "Delete must appear exactly once"
             last = rows[-1]
             assert len(last) == 1, "Delete must own a full-width row"
             assert "Delete" in last[0].text
-            # and it appears nowhere else
             where = [i for i, row in enumerate(rows) if any("Delete" in b.text for b in row)]
             assert where == [len(rows) - 1]
 
@@ -405,6 +442,72 @@ def test_timed_body_truncates() -> None:
     assert body.endswith("…")
 
 
+# --- the rendered view must fit one Telegram message ---
+
+
+@pytest.mark.parametrize("size", [3900, 4050, 4090, 4096])
+def test_long_timestamps_view_fits_telegram_limit(size: int) -> None:
+    """A 10-minute recording used to make Timestamps fail outright.
+
+    `_timed_body` trimmed its body to 4096, but the header and the `<code>`
+    tags were added afterwards, so the message reached 4126 characters and
+    Telegram rejected the whole request. The button then looked broken on
+    exactly the long messages where timestamps matter most.
+    """
+    from app.handlers.callbacks import view_text
+
+    segs = [Segment(start=0.0, end=4.0, text="я" * size)]
+    rec = record(duration=600.0, state=STATE_TIMES, segments=segs, text_html="я" * size)
+    text = view_text(rec, make_settings())
+    assert len(text) <= 4096
+    assert text.startswith("⏱")
+
+
+def test_plain_view_is_also_capped() -> None:
+    """The plain branch is passed through untouched, so it needs the cap too."""
+    from app.handlers.callbacks import view_text
+
+    rec = record(text_html="я" * 5000, duration=600.0)
+    assert len(view_text(rec, make_settings())) <= 4096
+
+
+def test_view_text_follows_the_configured_limit() -> None:
+    from app.handlers.callbacks import view_text
+
+    rec = record(text_html="я" * 500, duration=10.0)
+    text = view_text(rec, make_settings(MAX_MESSAGE_CHARS=100))
+    assert len(text) <= 100
+
+
+async def test_failure_notice_survives_a_full_length_transcript(storage) -> None:
+    """A 4096-char transcript must not swallow the reason it failed."""
+    from app.handlers.callbacks import _do_llm
+
+    settings = make_settings(GPU_ACTIONS=True)
+    limiter = RateLimiter(storage, settings)
+    bot = FakeBot()
+    rec = record(text_html="я" * 4080)
+
+    await _do_llm(
+        guest_cb("t:translate:en", bot=bot),
+        bot,
+        rec,
+        "inline-1",
+        storage,
+        settings,
+        _BrokenLlm(),
+        limiter,
+        action=kb.ACTION_TRANSLATE,
+        arg="en",
+        inline_id="inline-1",
+        chat_id=None,
+        message_id=None,
+    )
+    final = [e for e in bot.edits if type(e).__name__ == "EditMessageText"][-1]
+    assert len(final.text) <= 4096
+    assert "not available" in final.text
+
+
 # --- storage access checks ---
 
 
@@ -446,6 +549,7 @@ async def test_rerun_passes_language_and_updates_record(storage, language) -> No
         storage,
         service,
         make_settings(),
+        RateLimiter(storage, make_settings()),
         language=language,
         inline_id="inline-1",
         chat_id=None,
@@ -478,6 +582,7 @@ async def test_rerun_without_file_id_is_refused(storage) -> None:
         storage,
         service,
         make_settings(),
+        RateLimiter(storage, make_settings()),
         language="en",
         inline_id="inline-1",
         chat_id=None,
@@ -503,6 +608,7 @@ async def test_rerun_failure_keeps_old_text(storage) -> None:
         storage,
         service,
         make_settings(),
+        RateLimiter(storage, make_settings()),
         language="en",
         inline_id="inline-1",
         chat_id=None,
@@ -511,7 +617,7 @@ async def test_rerun_failure_keeps_old_text(storage) -> None:
     got = await storage.transcripts.get("inline-1")
     assert got is not None
     assert got.text_html == "привет мир"  # старый результат не затёрт
-    assert "Re-run failed" in bot.answers[-1].text
+    assert "Re-run failed" in bot.edits[-1].text
 
 
 # --- times state persists ---
@@ -579,3 +685,141 @@ def test_fake_service_matches_real_signature() -> None:
     real = inspect.signature(TranscriptionService.run)
     fake = inspect.signature(FakeService.run)
     assert set(real.parameters) - {"self"} == set(fake.parameters) - {"self"}
+
+
+# --- delete forgets the transcript ---
+
+
+async def test_delete_removes_the_stored_transcript(storage) -> None:
+    """The button said "deleted" while the text stayed in SQLite until the TTL."""
+    from app.handlers.callbacks import on_action
+
+    await storage.transcripts.save(record())
+    bot = FakeBot()
+    settings = make_settings()
+    await on_action(
+        guest_cb("t:delete:", bot=bot),
+        kb.TranscriptAction(action=kb.ACTION_DELETE),
+        bot=bot,
+        storage=storage,
+        config=settings,
+        service=FakeService(),
+        llm=_NoLlm(),
+        limiter=RateLimiter(storage, settings),
+    )
+    assert await storage.transcripts.get("inline-1") is None
+    assert bot.edits[-1].text.startswith("🗑")
+
+
+async def test_delete_in_private_chat_also_forgets(storage) -> None:
+    from app.handlers.callbacks import on_action
+
+    key = message_key(42, 7)
+    await storage.transcripts.save(record(key=key))
+    bot = FakeBot()
+    settings = make_settings()
+    await on_action(
+        private_cb("t:delete:", bot=bot),
+        kb.TranscriptAction(action=kb.ACTION_DELETE),
+        bot=bot,
+        storage=storage,
+        config=settings,
+        service=FakeService(),
+        llm=_NoLlm(),
+        limiter=RateLimiter(storage, settings),
+    )
+    assert await storage.transcripts.get(key) is None
+    assert bot.deletes, "the message itself is removed in a private chat"
+
+
+# --- re-run respects the burst limit ---
+
+
+async def test_rerun_is_refused_when_the_burst_limit_is_hit(storage) -> None:
+    """Re-running the same audio is GPU work and used to bypass the limiter."""
+    from app.handlers.callbacks import _do_rerun
+
+    await storage.transcripts.save(record())
+    settings = make_settings(RATE_PER_USER_MINUTE=1, RATE_PER_USER_HOUR=100)
+    limiter = RateLimiter(storage, settings)
+    # One transcription already used the minute's single slot.
+    await storage.log_usage(
+        user_id=42, chat_id=1, duration=1, asr_ms=1, chars=1, status="ok", model="m"
+    )
+
+    service = FakeService()
+    bot = FakeBot()
+    await _do_rerun(
+        guest_cb("t:rerun:en", bot=bot),
+        bot,
+        record(),
+        "inline-1",
+        storage,
+        service,
+        settings,
+        limiter,
+        language="en",
+        inline_id="inline-1",
+        chat_id=None,
+        message_id=None,
+    )
+    assert service.calls == [], "the model must not run when the limit is hit"
+    assert "Too many re-runs" in (bot.answers[-1].text or "")
+
+
+class StrictBot(FakeBot):
+    """A bot that rejects a second answer for the same callback, like Telegram.
+
+    A real second answer is a 400; with a permissive fake it passed silently and
+    the bug (no alert ever shown) stayed invisible.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._answered: set[str] = set()
+        self.second_answers = 0
+
+    async def __call__(self, method, request_timeout=None):
+        if type(method).__name__ == "AnswerCallbackQuery":
+            if method.callback_query_id in self._answered:
+                self.second_answers += 1
+                raise TelegramBadRequest(
+                    method=method,
+                    message="Bad Request: query is too old or query ID is invalid",
+                )
+            self._answered.add(method.callback_query_id)
+        return await super().__call__(method, request_timeout=request_timeout)
+
+
+async def test_failed_llm_never_answers_the_callback_twice(storage) -> None:
+    """`busy` was answered before the model ran, so a failure alert was a second
+    answer: Telegram rejected it and the reason never reached the user."""
+    from app.llm.engine import LlmUnavailable
+
+    settings = make_settings(GPU_ACTIONS=True)
+    limiter = RateLimiter(storage, settings)
+    bot = StrictBot()
+    await storage.transcripts.save(record())
+
+    class Dying:
+        model_name = "dying"
+
+        async def warmup(self) -> None:
+            return None
+
+        async def generate(self, system, user, *, on_token=None):
+            raise LlmUnavailable("no gpu")
+
+    await on_action(
+        guest_cb("t:translate:en", bot=bot),
+        kb.TranscriptAction(action=kb.ACTION_TRANSLATE, arg="en"),
+        bot=bot,
+        storage=storage,
+        config=settings,
+        service=FakeService(),
+        llm=Dying(),
+        limiter=limiter,
+    )
+    assert bot.second_answers == 0
+    final = [e for e in bot.edits if type(e).__name__ == "EditMessageText"][-1]
+    assert "not available" in final.text

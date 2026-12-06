@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from typing import Literal
 
 from aiogram.types import (
     InlineKeyboardMarkup,
@@ -19,17 +18,13 @@ from app import texts
 
 log = logging.getLogger(__name__)
 
-MediaKind = Literal["voice", "audio", "video_note", "video"]
-
 
 @dataclass(slots=True)
 class VoiceTarget:
     file_id: str
     duration: int
-    kind: MediaKind
     mime_type: str | None
     file_size: int | None
-    source_message_id: int
     suffix: str
 
 
@@ -52,40 +47,32 @@ def _extract(msg: Message) -> VoiceTarget | None:
         return VoiceTarget(
             file_id=msg.voice.file_id,
             duration=msg.voice.duration,
-            kind="voice",
             mime_type=msg.voice.mime_type,
             file_size=msg.voice.file_size,
-            source_message_id=msg.message_id,
             suffix=".oga",
         )
     if msg.audio:
         return VoiceTarget(
             file_id=msg.audio.file_id,
             duration=msg.audio.duration,
-            kind="audio",
             mime_type=msg.audio.mime_type,
             file_size=msg.audio.file_size,
-            source_message_id=msg.message_id,
             suffix=_suffix_for(msg.audio.mime_type, msg.audio.file_name),
         )
     if msg.video_note:
         return VoiceTarget(
             file_id=msg.video_note.file_id,
             duration=msg.video_note.duration,
-            kind="video_note",
             mime_type="video/mp4",
             file_size=msg.video_note.file_size,
-            source_message_id=msg.message_id,
             suffix=".mp4",
         )
     if msg.video:
         return VoiceTarget(
             file_id=msg.video.file_id,
             duration=msg.video.duration,
-            kind="video",
             mime_type=msg.video.mime_type,
             file_size=msg.video.file_size,
-            source_message_id=msg.message_id,
             suffix=".mp4",
         )
     # Пересланное/документ с аудио
@@ -93,10 +80,8 @@ def _extract(msg: Message) -> VoiceTarget | None:
         return VoiceTarget(
             file_id=msg.document.file_id,
             duration=0,
-            kind="audio",
             mime_type=msg.document.mime_type,
             file_size=msg.document.file_size,
-            source_message_id=msg.message_id,
             suffix=_suffix_for(msg.document.mime_type, msg.document.file_name),
         )
     return None

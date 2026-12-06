@@ -124,18 +124,3 @@ async def run(
             language=result.language,
         )
     return RunResult(texts.FAILED_GENERIC, detail=result.detail, is_error=True)
-
-
-async def process(
-    *,
-    message,
-    bot: Bot,
-    service: TranscriptionService,
-    limiter: RateLimiter,
-    config: Settings,
-) -> Reply | RunResult:
-    """One-step full cycle. For private chats, which need no two-phase reply."""
-    early = await prepare(message=message, bot=bot, limiter=limiter, config=config)
-    if isinstance(early, Reply):
-        return early
-    return await run(early, service=service)

@@ -27,12 +27,6 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE INDEX IF NOT EXISTS idx_usage_user_ts ON usage(user_id, ts);
 CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage(ts);
 
-CREATE TABLE IF NOT EXISTS seen (
-    query_id TEXT PRIMARY KEY,
-    ts REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_seen_ts ON seen(ts);
-
 -- LLM actions are counted separately from transcriptions: the daily limits differ.
 CREATE TABLE IF NOT EXISTS llm_usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -71,24 +65,6 @@ class Storage:
     def db(self) -> aiosqlite.Connection:
         assert self._db is not None, "Storage.open() не вызван"
         return self._db
-
-    # --- дедуп ---
-    async def seen_before(self, query_id: str) -> bool:
-        cur = await self.db.execute("SELECT 1 FROM seen WHERE query_id = ?", (query_id,))
-        row = await cur.fetchone()
-        return row is not None
-
-    async def mark_seen(self, query_id: str) -> None:
-        await self.db.execute(
-            "INSERT OR IGNORE INTO seen (query_id, ts) VALUES (?, ?)",
-            (query_id, time.time()),
-        )
-        await self.db.commit()
-
-    async def prune_seen(self, older_than_seconds: int = 24 * 3600) -> None:
-        cutoff = time.time() - older_than_seconds
-        await self.db.execute("DELETE FROM seen WHERE ts < ?", (cutoff,))
-        await self.db.commit()
 
     # --- лимиты ---
     async def count_since(self, user_id: int, since_ts: float) -> int:
@@ -132,8 +108,16 @@ class Storage:
 
     # --- LLM quota ---
     async def count_llm_since(self, user_id: int, since_ts: float) -> int:
+        """Actions counted against the quota, reservations included.
+
+        A reservation (`ok=0`, written by `acquire_llm` before generation) must
+        count, otherwise two presses in the same second both see the same old
+        total and both pass. `record_llm(ok=True)` keeps the row and flips it to
+        `ok=1`; `record_llm(ok=False)` deletes it, so a failure costs nothing.
+        A reservation left behind by a crash ages out with the window.
+        """
         cur = await self.db.execute(
-            "SELECT COUNT(*) AS n FROM llm_usage WHERE user_id = ? AND ts >= ? AND ok = 1",
+            "SELECT COUNT(*) AS n FROM llm_usage WHERE user_id = ? AND ts >= ?",
             (user_id, since_ts),
         )
         row = await cur.fetchone()
@@ -145,3 +129,48 @@ class Storage:
             (time.time(), user_id, action, 1 if ok else 0),
         )
         await self.db.commit()
+
+    async def complete_llm(self, *, user_id: int, action: str) -> None:
+        """Turn the oldest pending reservation into a counted action.
+
+        `acquire_llm` reserves by inserting ok=0; a success flips the row to
+        ok=1. The oldest row is chosen so the reservation and its settlement
+        pair up in order even if several run at once. Admins reserve nothing,
+        so a missing reservation falls through to a plain insert: their usage
+        is still worth recording.
+        """
+        cur = await self.db.execute(
+            "UPDATE llm_usage SET ok = 1, ts = ? "
+            "WHERE id = (SELECT id FROM llm_usage "
+            "            WHERE user_id = ? AND action = ? AND ok = 0 "
+            "            ORDER BY id LIMIT 1)",
+            (time.time(), user_id, action),
+        )
+        if not cur.rowcount:
+            await self.db.execute(
+                "INSERT INTO llm_usage (ts, user_id, action, ok) VALUES (?, ?, ?, 1)",
+                (time.time(), user_id, action),
+            )
+        await self.db.commit()
+
+    async def release_llm(self, *, user_id: int, action: str) -> None:
+        """Drop the oldest pending reservation: the action failed, no quota spent."""
+        await self.db.execute(
+            "DELETE FROM llm_usage WHERE id = (SELECT id FROM llm_usage "
+            "                                WHERE user_id = ? AND action = ? AND ok = 0 "
+            "                                ORDER BY id LIMIT 1)",
+            (user_id, action),
+        )
+        await self.db.commit()
+
+    async def clear_pending_llm(self) -> int:
+        """Forget every unsettled reservation. Only safe at startup.
+
+        A pending row means "this action is generating right now". Nothing can
+        be generating before the bot starts polling, so every row left over was
+        orphaned by a crash or restart and would otherwise eat someone's quota
+        until it aged out of the 24 h window.
+        """
+        cur = await self.db.execute("DELETE FROM llm_usage WHERE ok = 0")
+        await self.db.commit()
+        return cur.rowcount or 0

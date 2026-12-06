@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 
-from app import texts
 from app.asr.engine import Segment
 
 # Whisper ставит точку в конце каждого сегмента. Склеиваем в абзац.
@@ -67,10 +66,3 @@ def _truncate(text: str, limit: int) -> str:
     if cut > limit * 0.5:
         return head[: cut + 1].rstrip() + "…"
     return head.rstrip() + "…"
-
-
-def format_reply(text: str) -> str:
-    """Финальный вид сообщения в чате."""
-    if not text:
-        return texts.NO_SPEECH
-    return text

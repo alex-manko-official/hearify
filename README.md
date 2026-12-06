@@ -48,7 +48,7 @@ The last two are hidden entirely while `GPU_ACTIONS=False`. They need the local 
 | **Live AI answer** | Translate/Summarize stream the model's answer into the same message under the result header |
 | **`typing…`** | Private chats only; guest mode cannot use it because the bot is not a member |
 
-The text is throttled to one edit per second and switches off with `STREAMING=False`. Details in [Live transcript](#live-transcript).
+The text is throttled to five edits per second (`STREAM_INTERVAL_SECONDS=0.2`, the fastest rate Telegram tolerates before it starts returning 429) and switches off with `STREAMING=False`. Details in [Live transcript](#live-transcript).
 
 ### Commands and limits
 
@@ -69,7 +69,7 @@ in someone else's conversation. `/stats` is admin-only: it used to check
 - **Open to everyone.** `ALLOWED_USER_IDS` is empty by default; a non-empty list turns the bot into a whitelist.
 - **Unlimited transcriptions** — no daily cap on ASR.
 - **Free tier on AI actions** — 3 translate/summarize actions per rolling 24 h. Admins in `ADMIN_USER_IDS` have no limits. See [Free tier and quotas](#free-tier-and-quotas).
-- **Burst protection** — `RATE_PER_USER_MINUTE` / `RATE_PER_USER_HOUR` stop scripted abuse.
+- **Burst protection** — `RATE_PER_USER_MINUTE` / `RATE_PER_USER_HOUR` stop scripted abuse on transcriptions and on re-runs alike.
 - **Failures are not counted** against the LLM quota.
 
 ### Privacy
@@ -245,8 +245,10 @@ allowance:
 | Transcriptions | no limit |
 | Translate + Summarize | 3 per 24 h combined |
 
-When the LLM quota runs out the bot says so and does nothing else. Failures do
-not count: only a successful model answer is recorded.
+When the LLM quota runs out the bot says so and does nothing else. A slot is
+reserved the moment you press the button and returned if the model fails, so a
+failure never costs an action — but six presses fired in the same second cannot
+all slip past a limit of three either.
 
 The window is rolling, not a calendar day — no timezone is involved, and a restart
 of the process cannot hand out a fresh allowance, because everything is counted in
@@ -363,7 +365,8 @@ the `Transcribe as…` button to pin a language per message.
 - **Transcript text is stored for `TRANSCRIPT_TTL_HOURS` (default 24 h)** in
   `data/voice2text.db`, keyed by message. Buttons need the text to edit the
   message, and re-transcription needs the original `file_id`. Expired rows are
-  pruned on startup.
+  swept on startup and every 30 minutes after that, so the TTL is real and not
+  "until the next deploy". `Delete` removes the row immediately.
 - Metrics also go to SQLite: timestamp, user id, chat id, audio duration, ASR time,
   character count, status, model name.
 - `/stats` (private chat, admins only) prints the last 24 hours from the metrics table.
@@ -455,8 +458,11 @@ retry rules and the recovery steps.
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-155 tests, no network and no model download: ASR is replaced by `FakeEngine`,
-Telegram calls are captured by a fake `Bot`, and the LLM is a stub.
+173 tests, no network and no model download: ASR is replaced by `FakeEngine`,
+Telegram calls are captured by a fake `Bot`, and the LLM is a stub. Several
+tests exist purely as regression pins for bugs that reached production — the
+message that exceeded 4096 characters, the callback answered twice, the quota
+bypassed by six simultaneous presses, the Delete that kept the row.
 
 ```
 tests/test_text.py          segment → paragraph assembly, truncation

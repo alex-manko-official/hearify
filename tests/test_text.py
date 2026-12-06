@@ -1,5 +1,5 @@
 from app.asr.engine import Segment
-from app.services.text import format_reply, segments_to_text
+from app.services.text import segments_to_text
 
 
 def seg(text: str, start: float, end: float) -> Segment:
@@ -46,11 +46,3 @@ def test_truncate_hard_cut() -> None:
     segs = [seg("а" * 500, 0, 1)]
     out = segments_to_text(segs, max_chars=100)
     assert len(out) <= 100
-
-
-def test_format_empty() -> None:
-    assert "No speech" in format_reply("")
-
-
-def test_format_passthrough() -> None:
-    assert format_reply("текст") == "текст"

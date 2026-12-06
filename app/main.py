@@ -70,6 +70,25 @@ async def on_error(event: ErrorEvent) -> None:
 STARTUP_RETRY_INITIAL = 2.0
 STARTUP_RETRY_MAX = 60.0
 
+# Minutes between sweeps of expired rows. The bot is long-running, so cleaning
+# only at startup meant a 24 h TTL translated to "until the next deploy".
+PRUNE_EVERY_MINUTES = 30
+
+
+async def _prune_forever(storage: Storage, *, interval: float = PRUNE_EVERY_MINUTES * 60) -> None:
+    """Periodically drop transcripts and dedup markers past their TTL."""
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            removed = await storage.transcripts.prune()
+            if removed:
+                log.info("periodic prune removed %d expired transcripts", removed)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A failed sweep must not kill the loop; the next one retries.
+            log.exception("periodic prune failed")
+
 
 async def _connect(
     bot: Bot,
@@ -133,9 +152,14 @@ async def main() -> None:
 
     storage = Storage(settings.db_path, ttl_hours=settings.transcript_ttl_hours)
     await storage.open()
-    await storage.prune_seen()
     pruned = await storage.transcripts.prune()
     log.info("expired transcripts pruned: %s", pruned)
+    # Nothing can be generating before polling starts, so any unsettled quota
+    # reservation in the table belongs to a process that died. Left alone it
+    # would eat the user's free tier for a day.
+    orphans = await storage.clear_pending_llm()
+    if orphans:
+        log.info("dropped %d orphaned LLM reservations", orphans)
 
     init_warmup_audio(ROOT / "data" / "tmp")
     engine = build_engine()
@@ -172,6 +196,14 @@ async def main() -> None:
     service = TranscriptionService(bot, engine, storage, limiter, settings)
     llm = build_llm(settings)
 
+    # Load the model now, in the background: the first Translate click would
+    # otherwise stream 7.6 GB from disk and could sit inside the 60 s generation
+    # timeout. Not awaited, so a slow load never delays polling; `warmup` never
+    # raises. ASR is warmed synchronously above because every message needs it.
+    warmup_task = asyncio.create_task(llm.warmup())
+    log.info("LLM warm-up started in the background")
+    prune_task = asyncio.create_task(_prune_forever(storage))
+
     # Publish the "/" menu. Failure is non-fatal: the bot works without it.
     await register_commands(bot)
 
@@ -189,6 +221,9 @@ async def main() -> None:
     try:
         await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES)
     finally:
+        for task in (warmup_task, prune_task):
+            if not task.done():
+                task.cancel()
         await bot.session.close()
         await storage.close()
         log.info("stopped")

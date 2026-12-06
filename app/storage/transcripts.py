@@ -47,10 +47,6 @@ STATE_OK = "ok"
 STATE_TIMES = "times"
 
 
-def inline_key(inline_message_id: str) -> str:
-    return inline_message_id
-
-
 def message_key(chat_id: int, message_id: int) -> str:
     return f"m:{chat_id}:{message_id}"
 
@@ -177,6 +173,16 @@ class TranscriptStore:
     async def set_state(self, key: str, state: str) -> None:
         await self._db.execute("UPDATE transcripts SET state = ? WHERE key = ?", (state, key))
         await self._db.commit()
+
+    async def delete(self, key: str) -> int:
+        """Forget one transcript. Returns how many rows were removed.
+
+        Used by the Delete button: the message is cleared in the chat, so the
+        stored text and file_id must not outlive it.
+        """
+        cur = await self._db.execute("DELETE FROM transcripts WHERE key = ?", (key,))
+        await self._db.commit()
+        return cur.rowcount or 0
 
     async def forget_user(self, user_id: int) -> int:
         cur = await self._db.execute("DELETE FROM transcripts WHERE user_id = ?", (user_id,))

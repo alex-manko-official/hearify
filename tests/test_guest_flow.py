@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import pytest
 from aiogram.types import Chat, Message, User, Voice
-from app.asr.engine import FakeEngine
 from app.config import Settings
-from app.handlers.common import process
+from app.handlers.common import prepare
 from app.services.limits import RateLimiter
 from app.services.media import pick_voice
-from app.services.transcribe import TranscriptionService
 from app.storage.db import Storage
 
 
@@ -73,7 +71,7 @@ def test_pick_voice_from_reply() -> None:
     assert target is not None
     assert target.file_id == "f1"
     assert target.duration == 5
-    assert target.kind == "voice"
+    assert target.suffix == ".oga"
 
 
 def test_pick_voice_absent() -> None:
@@ -81,15 +79,12 @@ def test_pick_voice_absent() -> None:
 
 
 async def test_no_voice_reply(storage) -> None:
-    engine = FakeEngine()
     settings = make_settings()
     limiter = RateLimiter(storage, settings)
-    service = TranscriptionService(StubBot(), engine, storage, limiter, settings)  # type: ignore[arg-type]
 
-    reply = await process(
+    reply = await prepare(
         message=make_voice_message(reply=False),
         bot=StubBot(),  # type: ignore[arg-type]
-        service=service,
         limiter=limiter,
         config=settings,
     )
@@ -98,15 +93,12 @@ async def test_no_voice_reply(storage) -> None:
 
 
 async def test_too_long_rejected_early(storage) -> None:
-    engine = FakeEngine()
     settings = make_settings(MAX_VOICE_SECONDS=3)
     limiter = RateLimiter(storage, settings)
-    service = TranscriptionService(StubBot(), engine, storage, limiter, settings)  # type: ignore[arg-type]
 
-    reply = await process(
+    reply = await prepare(
         message=make_voice_message(reply=True),  # duration=5
         bot=StubBot(),  # type: ignore[arg-type]
-        service=service,
         limiter=limiter,
         config=settings,
     )
@@ -116,15 +108,12 @@ async def test_too_long_rejected_early(storage) -> None:
 
 
 async def test_whitelist_blocks(storage) -> None:
-    engine = FakeEngine()
     settings = make_settings(ALLOWED_USER_IDS="999")
     limiter = RateLimiter(storage, settings)
-    service = TranscriptionService(StubBot(), engine, storage, limiter, settings)  # type: ignore[arg-type]
 
-    reply = await process(
+    reply = await prepare(
         message=make_voice_message(reply=True),
         bot=StubBot(),  # type: ignore[arg-type]
-        service=service,
         limiter=limiter,
         config=settings,
     )

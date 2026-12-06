@@ -88,13 +88,13 @@ async def on_action(
 ) -> None:
     inline_id, chat_id, message_id = _target(cb)
     action = callback_data.action
+    key = _storage_key(inline_id, chat_id, message_id) if (inline_id or chat_id) else None
 
     try:
         if action == kb.ACTION_DELETE:
-            await _do_delete(bot, cb, inline_id, chat_id, message_id)
+            await _do_delete(bot, cb, storage, key, inline_id, chat_id, message_id)
             return
 
-        key = _storage_key(inline_id, chat_id, message_id) if (inline_id or chat_id) else None
         rec = await storage.transcripts.get(key) if key else None
         if rec is None:
             await cb.answer(texts_actions.STALE, show_alert=True)
@@ -125,19 +125,12 @@ async def on_action(
             await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
         elif action == kb.ACTION_MORE:
             await cb.answer()
-            if rec.state == STATE_TIMES:
-                text = (
-                    f"{texts_actions.TIMESTAMP_HEADER} · "
-                    f"{fmt_duration(rec.duration)}\n\n{_timed_body(rec)}"
-                )
-            else:
-                text = rec.text_html
             await _edit(
                 bot,
                 inline_message_id=inline_id,
                 chat_id=chat_id,
                 message_id=message_id,
-                text=text,
+                text=view_text(rec, config),
                 markup=kb.more_keyboard(
                     timestamps_visible=rec.state == STATE_TIMES,
                     gpu_actions=config.gpu_actions,
@@ -166,6 +159,7 @@ async def on_action(
                 storage,
                 service,
                 config,
+                limiter,
                 language=callback_data.arg,
                 inline_id=inline_id,
                 chat_id=chat_id,
@@ -207,24 +201,58 @@ async def on_action(
         text = str(exc)
         log.warning("callback %s failed: %s", action, text)
         if "message is not modified" in text:
-            await cb.answer()
+            await _safe_answer(cb)
         elif "message to edit not found" in text or "MESSAGE_ID_INVALID" in text:
-            await cb.answer(texts_actions.STALE, show_alert=True)
+            await _safe_answer(cb, texts_actions.STALE, show_alert=True)
         else:
-            await cb.answer(texts_actions.ACTION_FAILED.format(detail=escape(text))[:200])
+            await _safe_answer(cb, texts_actions.ACTION_FAILED.format(detail=escape(text))[:200])
     except Exception:
         log.exception("callback %s crashed", action)
-        await cb.answer(texts_actions.ACTION_FAILED.format(detail="internal error")[:200])
+        await _safe_answer(cb, texts_actions.ACTION_FAILED.format(detail="internal error")[:200])
+
+
+async def _safe_answer(
+    cb: CallbackQuery, text: str | None = None, *, show_alert: bool = False
+) -> None:
+    """Answer the callback, tolerating one that was already answered.
+
+    Several paths answer early (with "busy") and only fail later. Telegram
+    rejects the second answer with a 400 and the client shows nothing, which
+    used to turn a recoverable error into a logged traceback on top of a silent
+    failure. Re-answering is best-effort: the message body carries the notice.
+    """
+    try:
+        if text is None:
+            await cb.answer()
+        else:
+            await cb.answer(text, show_alert=show_alert)
+    except TelegramBadRequest as exc:
+        log.debug("callback answer ignored: %s", exc)
 
 
 async def _do_delete(
     bot: Bot,
     cb: CallbackQuery,
+    storage: Storage,
+    key: str | None,
     inline_id: str | None,
     chat_id: int | None,
     message_id: int | None,
 ) -> None:
+    """Clear the message and forget the transcript.
+
+    Forgetting matters: without it the text and the original file_id sat in
+    SQLite until the TTL passed, while the button said "deleted". Someone who
+    presses Delete expects the bot to no longer have it.
+    """
     await cb.answer(texts_actions.DELETED)
+    # Storage first and independently of Telegram: if the API call fails, the
+    # user was still told the text is gone, so it must be gone.
+    if key is not None:
+        try:
+            await storage.transcripts.delete(key)
+        except Exception:
+            log.exception("could not delete transcript row %s", key)
     if inline_id:
         # guest-сообщение можно только очистить: нет chat/message id для deleteMessage
         await bot.edit_message_text(
@@ -262,31 +290,25 @@ async def _do_times(
     want_times: bool,
 ) -> None:
     inline_id, chat_id, message_id = _target(cb)
-    if want_times:
-        body = _timed_body(rec)
-        header = texts_actions.TIMESTAMP_HEADER
-    else:
-        body = rec.text_html
-        header = texts_actions.PLAIN_HEADER
-
-    text = f"{header} · {fmt_duration(rec.duration)}\n\n{body}"
     state = STATE_TIMES if want_times else STATE_OK
+    # Set the state before rendering: the view is built from it, so rendering
+    # first would draw the old view (the header would say "Plain text" while
+    # the body shows timestamps).
+    rec.state = state
     await cb.answer()
     await _edit(
         bot,
         inline_message_id=inline_id,
         chat_id=chat_id,
         message_id=message_id,
-        text=text,
+        text=view_text(rec, config),
         markup=kb.main_keyboard(timestamps_visible=want_times, gpu_actions=config.gpu_actions),
     )
-    if rec.state != state:
-        rec.state = state
-        # Persist it: More/Back rebuild the message from the record, and a state
-        # that lives only in this one callback's memory makes them come back
-        # with the wrong view.
-        if key is not None:
-            await storage.transcripts.set_state(key, state)
+    # Persist it: More/Back rebuild the message from the record, and a state
+    # that lives only in this one callback's memory makes them come back
+    # with the wrong view.
+    if key is not None:
+        await storage.transcripts.set_state(key, state)
 
 
 async def _do_rerun(
@@ -297,6 +319,7 @@ async def _do_rerun(
     storage: Storage,
     service: TranscriptionService,
     config: Settings,
+    limiter: RateLimiter,
     *,
     language: str,
     inline_id: str | None,
@@ -306,6 +329,20 @@ async def _do_rerun(
     """Перераспознать исходное голосовое с явно заданным языком."""
     if not rec.file_id:
         await cb.answer(texts_actions.RERUN_NO_FILE, show_alert=True)
+        return
+
+    # Re-running is real GPU work on the same audio, so it is subject to the
+    # same burst limit as a fresh voice message. Without this the button was a
+    # free bypass of RATE_PER_USER_MINUTE / RATE_PER_USER_HOUR.
+    ok, reason = await limiter.acquire(rec.user_id)
+    if not ok:
+        # The callback has not been answered yet in this branch, so the alert
+        # is the first answer. Answering twice is a 400 from Telegram and the
+        # reason would never be shown.
+        await cb.answer(
+            texts_actions.RERUN_TOO_FREQUENT.format(suffix=f" ({reason})" if reason else ""),
+            show_alert=True,
+        )
         return
 
     await cb.answer(texts_actions.RERUN_BUSY)
@@ -321,10 +358,8 @@ async def _do_rerun(
     target = VoiceTarget(
         file_id=rec.file_id,
         duration=int(rec.duration),
-        kind="voice",
         mime_type=None,
         file_size=None,
-        source_message_id=0,
         suffix=rec.suffix or ".oga",
     )
 
@@ -358,18 +393,24 @@ async def _do_rerun(
 
     if not result.ok:
         log.warning("rerun failed key=%s: %s", key, result.detail)
+        # The callback was already answered with "Transcribing again…" before
+        # the run, so a second answer would be rejected by Telegram. The
+        # restored message is the only place left to say it went wrong.
         await _edit(
             bot,
             inline_message_id=inline_id,
             chat_id=chat_id,
             message_id=message_id,
-            text=rec.text_html,
+            text=fit_escaped(
+                f"{fit_escaped(view_text(rec, config), max(config.max_message_chars - 300, 200))}"
+                f"\n\n{texts_actions.RERUN_FAILED}",
+                config.max_message_chars,
+            ),
             markup=kb.main_keyboard(
                 timestamps_visible=rec.state == STATE_TIMES,
                 gpu_actions=config.gpu_actions,
             ),
         )
-        await cb.answer(texts_actions.RERUN_FAILED, show_alert=True)
         return
 
     await storage.transcripts.update_result(
@@ -509,30 +550,30 @@ async def _do_llm(
     finally:
         await live.stop()
 
+    # Every failure below ends the same way: release the reservation, put the
+    # transcript back, and say why. The callback was answered with `busy`
+    # before the model ran, so calling `cb.answer` again would be rejected by
+    # Telegram ("query is too old or query ID is invalid") and the reason would
+    # never reach the user. The notice goes into the message body instead.
     if isinstance(failure, LlmUnavailable):
-        await limiter.record_llm(user_id, action, ok=False)
-        await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
-        await cb.answer(texts_actions.LLM_UNAVAILABLE[:200], show_alert=True)
-        return
-    if isinstance(failure, (TimeoutError, LlmTimeout)):
+        notice = texts_actions.LLM_UNAVAILABLE
+    elif isinstance(failure, TimeoutError | LlmTimeout):
         log.warning("llm timeout action=%s key=%s", action, key)
-        await limiter.record_llm(user_id, action, ok=False)
-        await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
-        await cb.answer(texts_actions.LLM_FAILED[:200], show_alert=True)
-        return
-    if failure is not None:
+        notice = texts_actions.LLM_FAILED
+    elif failure is not None:
         log.error("llm failed action=%s key=%s", action, key, exc_info=failure)
-        await limiter.record_llm(user_id, action, ok=False)
-        await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
-        await cb.answer(texts_actions.LLM_FAILED[:200], show_alert=True)
-        return
+        notice = texts_actions.LLM_FAILED
+    else:
+        answer = (answer or "").strip()
+        if answer:
+            notice = None
+        else:
+            log.warning("llm returned empty answer action=%s key=%s", action, key)
+            notice = texts_actions.LLM_FAILED
 
-    answer = (answer or "").strip()
-    if not answer:
-        log.warning("llm returned empty answer action=%s key=%s", action, key)
+    if notice is not None:
         await limiter.record_llm(user_id, action, ok=False)
-        await _restore(cb, bot, rec, config, inline_id, chat_id, message_id)
-        await cb.answer(texts_actions.LLM_FAILED[:200], show_alert=True)
+        await _restore(cb, bot, rec, config, inline_id, chat_id, message_id, notice=notice)
         return
 
     await limiter.record_llm(user_id, action, ok=True)
@@ -570,18 +611,25 @@ async def _restore(
     inline_id: str | None,
     chat_id: int | None,
     message_id: int | None,
+    *,
+    notice: str | None = None,
 ) -> None:
     """Put the transcript back so the message is never left with 'busy'.
 
     Restores the view the user was in, not always the plain one: after entering
     More from the timestamps view, Back must return to the timestamps view.
+
+    `notice` is appended when the action failed. The callback has already been
+    answered by then, so this message is the only place the reason can appear.
     """
-    if rec.state == STATE_TIMES:
-        text = (
-            f"{texts_actions.TIMESTAMP_HEADER} · {fmt_duration(rec.duration)}\n\n{_timed_body(rec)}"
-        )
-    else:
-        text = rec.text_html
+    text = view_text(rec, config)
+    if notice:
+        # Reserve room for the notice: trimming the combined string would cut
+        # the notice off the end and keep the transcript, which is exactly
+        # backwards — the transcript is still stored and reachable.
+        budget = max(config.max_message_chars - len(notice) - 2, 200)
+        text = fit_escaped(text, budget)
+        text = fit_escaped(f"{text}\n\n{notice}", config.max_message_chars)
     await _edit(
         bot,
         inline_message_id=inline_id,
@@ -596,7 +644,11 @@ async def _restore(
 
 
 def _timed_body(rec: TranscriptRecord, max_chars: int = 4096) -> str:
-    """Блоки с таймкодами. Пересобирается из сегментов, текст не дублируется."""
+    """Блоки с таймкодами. Пересобирается из сегментов, текст не дублируется.
+
+    `max_chars` is the budget for this block alone; `view_text` then trims the
+    whole message, header included, to the Telegram limit.
+    """
     if not rec.segments:
         return rec.text_html
     lines = [
@@ -609,6 +661,24 @@ def _timed_body(rec: TranscriptRecord, max_chars: int = 4096) -> str:
         cut = out.rfind("\n", 0, max_chars - 1)
         out = out[: cut if cut > 0 else max_chars - 1].rstrip() + "\n…"
     return out or rec.text_html
+
+
+def view_text(rec: TranscriptRecord, config: Settings) -> str:
+    """The message body for the view `rec.state` is in, guaranteed to fit.
+
+    Every path that redraws a transcript (Times, More, Back, restore after an
+    error) must go through here. Done by hand in four places, the header and
+    the ``<code>`` tags were forgotten in the length check: a 10-minute
+    recording produced 4126 characters, Telegram rejected the whole request,
+    and the Timestamps button looked broken on exactly the long messages it
+    is most useful for.
+    """
+    if rec.state == STATE_TIMES:
+        body = _timed_body(rec, max_chars=config.max_message_chars)
+        text = f"{texts_actions.TIMESTAMP_HEADER} · {fmt_duration(rec.duration)}\n\n{body}"
+    else:
+        text = rec.text_html
+    return fit_escaped(text, config.max_message_chars)
 
 
 def build_router() -> Router:

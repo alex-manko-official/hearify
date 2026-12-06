@@ -75,20 +75,27 @@ def main_keyboard(
 
         [ 📝 Summarize ] [ ⋯ More ]
         [        🗑 Delete        ]   <- full width, red, last
+
+    `More` is always present: it is the only road to Timestamps and Translate.
+    `can_rerun` only decides whether the re-run entry appears *inside* it —
+    hiding the whole submenu left those actions unreachable.
     """
     if gpu_actions:
-        top = [
-            _btn("📝 Summarize", ACTION_SUMMARIZE, style=STYLE_SUCCESS),
+        rows: list[list[InlineKeyboardButton]] = [
+            [
+                _btn("📝 Summarize", ACTION_SUMMARIZE, style=STYLE_SUCCESS),
+                _btn("⋯ More", ACTION_MORE, style=STYLE_PRIMARY),
+            ]
         ]
-        if can_rerun:
-            top.append(_btn("⋯ More", ACTION_MORE, style=STYLE_PRIMARY))
-        rows: list[list[InlineKeyboardButton]] = [top]
     else:
         # No model means no Summarize. Rather than show one lonely button, the
         # first row becomes the view toggle people press most.
-        rows = [[_toggle_btn(timestamps_visible)]]
-        if can_rerun:
-            rows[0].append(_btn("⋯ More", ACTION_MORE, style=STYLE_PRIMARY))
+        rows = [
+            [
+                _toggle_btn(timestamps_visible),
+                _btn("⋯ More", ACTION_MORE, style=STYLE_PRIMARY),
+            ]
+        ]
 
     # Destructive and last: full width, red, separated from everything else.
     rows.append([_btn("🗑 Delete", ACTION_DELETE, style=STYLE_DANGER)])

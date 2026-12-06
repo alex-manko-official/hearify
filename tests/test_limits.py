@@ -108,9 +108,3 @@ async def test_failed_requests_do_not_count(storage) -> None:
     )
     ok, _ = await limiter.acquire(1)
     assert ok
-
-
-async def test_dedup_markers(storage) -> None:
-    assert not await storage.seen_before("q1")
-    await storage.mark_seen("q1")
-    assert await storage.seen_before("q1")

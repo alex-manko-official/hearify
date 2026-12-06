@@ -166,11 +166,15 @@ async def test_daily_llm_quota_counts_only_ok(storage) -> None:
     settings = make_settings(DAILY_LLM_LIMIT=2)
     limiter = RateLimiter(storage, settings)
 
+    # Each use of a slot is acquire -> generate -> record.
+    await limiter.acquire_llm(42, "translate")
     await limiter.record_llm(42, "translate", ok=True)
-    await limiter.record_llm(42, "translate", ok=False)  # failure must not count
-    assert (await limiter.acquire_llm(42, "translate"))[0] is True
+    await limiter.acquire_llm(42, "translate")
+    await limiter.record_llm(42, "translate", ok=False)  # failure returns the slot
+    allowed, _ = await limiter.acquire_llm(42, "translate")
+    assert allowed is True  # only one success so far
+    await limiter.record_llm(42, "translate", ok=True)  # second success
 
-    await limiter.record_llm(42, "summarize", ok=True)
     allowed, reason = await limiter.acquire_llm(42, "summarize")
     assert allowed is False
     assert "2 translations and summaries" in reason
@@ -181,6 +185,7 @@ async def test_admin_has_no_llm_limit(storage) -> None:
     limiter = RateLimiter(storage, settings)
 
     for _ in range(6):
+        assert (await limiter.acquire_llm(42, "translate"))[0] is True
         await limiter.record_llm(42, "translate", ok=True)
     assert (await limiter.acquire_llm(42, "translate"))[0] is True
 
@@ -188,10 +193,56 @@ async def test_admin_has_no_llm_limit(storage) -> None:
 async def test_quota_is_per_user(storage) -> None:
     settings = make_settings(DAILY_LLM_LIMIT=1)
     limiter = RateLimiter(storage, settings)
+    await limiter.acquire_llm(1, "translate")
     await limiter.record_llm(1, "translate", ok=True)
 
     assert (await limiter.acquire_llm(1, "translate"))[0] is False
     assert (await limiter.acquire_llm(2, "translate"))[0] is True
+
+
+async def test_simultaneous_presses_cannot_exceed_the_quota(storage) -> None:
+    """The bug this pins: check-then-record let six presses through a limit of three."""
+    import asyncio
+
+    settings = make_settings(DAILY_LLM_LIMIT=3)
+    limiter = RateLimiter(storage, settings)
+
+    async def press() -> bool:
+        allowed, _ = await limiter.acquire_llm(42, "summarize")
+        if allowed:
+            await asyncio.sleep(0.05)  # generation takes time
+            await limiter.record_llm(42, "summarize", ok=True)
+        return allowed
+
+    results = await asyncio.gather(*[press() for _ in range(6)])
+    assert sum(results) == 3
+    assert await storage.count_llm_since(42, 0) == 3
+
+
+async def test_orphaned_reservations_are_dropped_at_startup(storage) -> None:
+    """A crash between reserve and settle must not eat the next day's quota."""
+    settings = make_settings(DAILY_LLM_LIMIT=1)
+    limiter = RateLimiter(storage, settings)
+
+    # Reserve and die: no record_llm ever runs.
+    allowed, _ = await limiter.acquire_llm(42, "translate")
+    assert allowed is True
+    assert (await limiter.acquire_llm(42, "translate"))[0] is False
+
+    dropped = await storage.clear_pending_llm()
+    assert dropped == 1
+    # The slot is free again.
+    assert (await limiter.acquire_llm(42, "translate"))[0] is True
+
+
+async def test_clear_pending_keeps_settled_actions(storage) -> None:
+    """Only reservations go: real usage must survive a restart."""
+    limiter = RateLimiter(storage, make_settings(DAILY_LLM_LIMIT=1))
+    await limiter.acquire_llm(42, "translate")
+    await limiter.record_llm(42, "translate", ok=True)
+
+    assert await storage.clear_pending_llm() == 0
+    assert await storage.count_llm_since(42, 0) == 1
 
 
 # ------------------------------------------------------------------ llm calls
@@ -356,8 +407,11 @@ async def test_unavailable_llm_restores_original(storage) -> None:
         chat_id=None,
         message_id=None,
     )
-    assert bot.edits[-1].text == record().text_html  # original is back
-    assert "not available" in bot.answers[-1].text
+    assert bot.edits[-1].text.startswith(record().text_html)  # original is back
+    assert "not available" in bot.edits[-1].text
+    # The callback was answered with "busy" before the model ran, so the reason
+    # must travel in the message body instead of a second (rejected) answer.
+    assert "not available" not in " ".join(a.text or "" for a in bot.answers)
 
 
 async def test_timeout_restores_original_and_does_not_count(storage) -> None:
@@ -381,7 +435,7 @@ async def test_timeout_restores_original_and_does_not_count(storage) -> None:
         chat_id=None,
         message_id=None,
     )
-    assert bot.edits[-1].text == record().text_html
+    assert bot.edits[-1].text.startswith(record().text_html)
     assert await storage.count_llm_since(42, 0) == 0  # failure not counted
 
 
@@ -406,7 +460,7 @@ async def test_empty_answer_is_treated_as_failure(storage) -> None:
         chat_id=None,
         message_id=None,
     )
-    assert bot.edits[-1].text == record().text_html
+    assert bot.edits[-1].text.startswith(record().text_html)
     assert await storage.count_llm_since(42, 0) == 0
 
 

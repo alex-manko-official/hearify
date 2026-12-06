@@ -1,12 +1,12 @@
-﻿line-length = 100
+line-length = 100
 target-version = "py311"
 src = ["app", "tests", "scripts", "deploy"]
 
 [lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 ignore = [
-    "RUF001", "RUF002", "RUF003",  # кириллица в комментариях — норма
-    "B008",                        # Depends-подобные дефолты
+    "RUF001", "RUF002", "RUF003",  # Cyrillic and typographic quotes are expected
+    "B008",                        # FastAPI-style Depends() defaults
 ]
 
 [lint.per-file-ignores]
