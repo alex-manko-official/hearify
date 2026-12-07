@@ -66,6 +66,23 @@ async def bot_username(bot: Bot) -> str:
     return me.username or "bot"
 
 
+async def is_bot_reply(message, bot: Bot) -> bool:
+    """True when the message answers a message the bot itself sent.
+
+    Replying to a transcript to say "thanks" is not a request to transcribe;
+    answering that with "No voice message found" is noise, so the callers stay
+    silent — but only after `pick_voice` found no audio, so a voice message sent
+    as a reply still transcribes. `bot.me()` is cached, no extra round trip.
+    """
+    answered = message.reply_to_message
+    if answered is None or answered.from_user is None:
+        return False
+    if not answered.from_user.is_bot:
+        return False
+    me = await bot.me()
+    return answered.from_user.id == me.id
+
+
 async def prepare(
     *,
     message,
@@ -82,6 +99,11 @@ async def prepare(
 
     target = pick_voice(message)
     if target is None:
+        # A reply to the bot's own text ("thanks") is not a request: stay silent.
+        # A reply that does carry audio was caught above and transcribes as usual.
+        if await is_bot_reply(message, bot):
+            log.info("ignoring a reply to the bot: user=%s", user_id)
+            return Reply(texts.NOT_ALLOWED_SILENT, is_error=True)
         username = await bot_username(bot)
         return Reply(texts.NO_VOICE.format(username=username), is_error=True)
 

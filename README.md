@@ -25,6 +25,7 @@ Built on `aiogram 3.34` (Telegram Bot API 10.5, guest mode) and `faster-whisper`
 | **Language** | Detected automatically. A transcript is **never translated**: it stays in the source language. |
 | **Long audio** | Up to `MAX_VOICE_SECONDS` (600 s / 10 min by default). Anything longer is refused **before** download, so no bandwidth is spent. |
 | **Truncation** | A transcript longer than `MAX_MESSAGE_CHARS` (4096) is cut to fit one Telegram message. |
+| **Reply to the bot** | Answering the bot's own message ("thanks" under a transcript) is ignored: no "No voice message found", no help text, no status. Audio in the reply still transcribes normally. |
 
 ### Result buttons
 
@@ -463,18 +464,19 @@ retry rules and the recovery steps.
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-181 tests, no network and no model download: ASR is replaced by `FakeEngine`,
+185 tests, no network and no model download: ASR is replaced by `FakeEngine`,
 Telegram calls are captured by a fake `Bot`, and the LLM is a stub. Several
 tests exist purely as regression pins for bugs that reached production — the
 message that exceeded 4096 characters, the callback answered twice, the quota
-bypassed by six simultaneous presses, the Delete that kept the row.
+bypassed by six simultaneous presses, the Delete that kept the row, the "No
+voice message found" that answered a "thanks" under a transcript.
 
 ```
 tests/test_text.py          segment → paragraph assembly, truncation
 tests/test_formatting.py    HTML escaping, entity-safe truncation
 tests/test_limits.py        burst limits, failed requests not counted
 tests/test_commands.py      command menu scopes, every listed command handled
-tests/test_guest_flow.py    handler logic: no voice, too long, whitelist, no daily cap
+tests/test_guest_flow.py    handler logic: no voice, reply to the bot, too long, whitelist, no daily cap
 tests/test_transcripts.py   storage, TTL, schema migration
 tests/test_callbacks.py     callback routing, keyboards, re-run, Back
 tests/test_llm.py           prompt assembly, quotas, prose summaries, timeouts

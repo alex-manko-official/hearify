@@ -14,7 +14,15 @@ from aiogram.types import Message
 
 from app import texts
 from app.config import Settings
-from app.handlers.common import Prepared, Reply, RunResult, bot_username, prepare, run
+from app.handlers.common import (
+    Prepared,
+    Reply,
+    RunResult,
+    bot_username,
+    is_bot_reply,
+    prepare,
+    run,
+)
 from app.services import animation
 from app.services.formatting import escape
 from app.services.keyboards import main_keyboard
@@ -256,7 +264,12 @@ def build_router() -> Router:
             await message.answer(texts.NOT_ALLOWED_PRIVATE)
             return
 
+        # A reply to the bot's own transcript is a "thanks", not a job: the help
+        # text and the "Transcribing…" status would both be noise. Audio replies
+        # are checked first, so a voice message sent as a reply still works.
         if pick_voice(message) is None:
+            if await is_bot_reply(message, bot):
+                return
             username = await bot_username(bot)
             await message.answer(texts.HELP_TEXT.format(username=username))
             return
